@@ -52,7 +52,7 @@ namespace IpatHelper_DotNetSampleApl
         public struct ST_TICKET_DATA
         {
             public byte dayFlag;
-            public byte receiptNo;
+            public byte receiptNo;  // 256以上は0になる(正確な番号は GetReceiptNumbers で取得する)
             public byte hour;
             public byte minute;
             public uint kingaku;
@@ -71,6 +71,45 @@ namespace IpatHelper_DotNetSampleApl
             public uint totalHaraimodosi;
             public uint ticketCount;
             public ST_TICKET_DATA[] ticketData;
+        };
+
+        // 会場ごとの処理結果(ネイティブ側が直接書き込む領域)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ST_VENUE_RESULT_INTERNAL
+        {
+            public uint unHttpStatus;
+            public uint unBetCount;
+            public uint unBetAmount;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+            public byte[] szErrorCode;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 512)]
+            public byte[] szErrorMessage;
+        };
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ST_LAST_RESULT_INTERNAL
+        {
+            public ST_VENUE_RESULT_INTERNAL objChuou;
+            public ST_VENUE_RESULT_INTERNAL objChihou;
+            public ST_VENUE_RESULT_INTERNAL objInternational;
+        };
+
+        // 会場ごとの処理結果
+        public struct ST_VENUE_RESULT
+        {
+            public uint httpStatus;      // 最後に受信した応答のHTTPステータス(受信していなければ0)
+            public uint betCount;        // 購入が確定した件数(渡した順に先頭からこの件数までが購入済み)
+            public uint betAmount;       // 購入が確定した金額の合計(円)
+            public string errorCode;     // I-PATのエラーコード(無ければ空文字)
+            public string errorMessage;  // I-PATのエラーメッセージ(無ければ空文字)
+        };
+
+        // 直前に呼び出したAPIの結果
+        public struct ST_LAST_RESULT
+        {
+            public ST_VENUE_RESULT chuou;          // 中央競馬(WIN5を含む)
+            public ST_VENUE_RESULT chihou;         // 地方競馬
+            public ST_VENUE_RESULT international;  // 海外競馬の購入
         };
 
         [StructLayout(LayoutKind.Sequential)]
@@ -354,6 +393,12 @@ namespace IpatHelper_DotNetSampleApl
             // サービス時間外(FAILED_CHUOU / FAILED_CHIHOU と併せて立つ)。
             // 投票受付時間外が最も多い原因で、即座に再試行しても必ず失敗する。
             FAILED_OUT_OF_SERVICE = 64,
+            // 結果不明(他の失敗フラグと併せて立つ)。購入・入出金が成立している可能性があるため、
+            // 購入履歴と残高を確認するまで再実行しないこと。
+            RESULT_UNKNOWN = 128,
+            // 途中で失敗したが一部の馬券は購入済み(他の失敗フラグと併せて立つ)。
+            // 同じ買い目をそのまま渡し直すと二重に購入する。件数は GetLastResult で確認できる。
+            PARTIALLY_PURCHASED = 256,
         }
 
         public enum WEEK_DAY
@@ -369,6 +414,9 @@ namespace IpatHelper_DotNetSampleApl
 
         public enum DECISIONFLAG
         {
+            // その明細を解析できなかった。受付ごと取得できなかった場合はこの明細が1件だけ入り、
+            // 受付の金額(kingaku / payout)は 0 になる。
+            PARSE_FAILED = 0,
             DEFAULT = 1,
             NORMAL,
             DEADLINE,
@@ -545,6 +593,15 @@ namespace IpatHelper_DotNetSampleApl
 
             [DllImport("IpatHelper.dll", CallingConvention = CallingConvention.Cdecl)]
             internal static extern void ReleaseNoticeData(ref ST_NOTICE_DATA_INTERNAL objNoticeData);
+
+            [DllImport("IpatHelper.dll", CallingConvention = CallingConvention.Cdecl)]
+            internal static extern uint GetPurchaseSummary(ref ST_PURCHASE_DATA_INTERNAL objPurchaseData);
+
+            [DllImport("IpatHelper.dll", CallingConvention = CallingConvention.Cdecl)]
+            internal static extern uint GetReceiptNumbers([Out] uint[] punReceiptNo, uint unCapacity, out uint punCount);
+
+            [DllImport("IpatHelper.dll", CallingConvention = CallingConvention.Cdecl)]
+            internal static extern uint GetLastResult(ref ST_LAST_RESULT_INTERNAL objResult);
         }
         #endregion
 
@@ -706,6 +763,103 @@ namespace IpatHelper_DotNetSampleApl
         }
 
         /// <summary>
+        /// 残高・購入可能件数・当日/累計の金額だけを取得する(馬券の明細を取得しないため短時間で終わる)
+        /// </summary>
+        /// <param name="purchaseData"></param>
+        /// <returns></returns>
+        public static uint GetPurchaseSummary(out ST_PURCHASE_DATA purchaseData)
+        {
+            ST_PURCHASE_DATA_INTERNAL tempSummary = new();
+            uint returnValue = NativeMethods.GetPurchaseSummary(ref tempSummary);
+
+            purchaseData = new ST_PURCHASE_DATA()
+            {
+                remainBetCount = tempSummary.remainBetCount,
+                balance = tempSummary.balance,
+                dayPurchase = tempSummary.dayPurchase,
+                dayHaraimodosi = tempSummary.dayHaraimodosi,
+                totalPurchase = tempSummary.totalPurchase,
+                totalHaraimodosi = tempSummary.totalHaraimodosi,
+                ticketCount = 0,
+                ticketData = Array.Empty<ST_TICKET_DATA>()
+            };
+
+            return returnValue;
+        }
+
+        /// <summary>
+        /// 直前の GetPurchaseData の受付番号を取得する(通信は行わない)。
+        /// i 番目が ticketData[i] の受付番号で、256 以上の番号も取得できる。
+        /// </summary>
+        /// <param name="receiptNumbers"></param>
+        /// <returns></returns>
+        public static uint GetReceiptNumbers(out uint[] receiptNumbers)
+        {
+            receiptNumbers = Array.Empty<uint>();
+
+            // まず件数だけを受け取り、必要な大きさの配列を用意してから取得し直す
+            uint returnValue = NativeMethods.GetReceiptNumbers(null, 0, out uint count);
+            if ((returnValue & 1) != 1 || count == 0)
+            {
+                return returnValue;
+            }
+
+            uint[] buffer = new uint[count];
+            returnValue = NativeMethods.GetReceiptNumbers(buffer, count, out uint actualCount);
+            if ((returnValue & 1) == 1)
+            {
+                Array.Resize(ref buffer, (int)actualCount);
+                receiptNumbers = buffer;
+            }
+
+            return returnValue;
+        }
+
+        /// <summary>
+        /// 直前に呼び出した API の詳しい結果を取得する(通信は行わない)。
+        /// 通信を伴う API を呼び出すたびに初期化されるため、失敗した直後に呼び出すこと。
+        /// </summary>
+        /// <param name="lastResult"></param>
+        /// <returns></returns>
+        public static uint GetLastResult(out ST_LAST_RESULT lastResult)
+        {
+            ST_LAST_RESULT_INTERNAL tempResult = new()
+            {
+                objChuou = NewVenueResult(),
+                objChihou = NewVenueResult(),
+                objInternational = NewVenueResult()
+            };
+
+            uint returnValue = NativeMethods.GetLastResult(ref tempResult);
+
+            lastResult = new ST_LAST_RESULT()
+            {
+                chuou = ToVenueResult(tempResult.objChuou),
+                chihou = ToVenueResult(tempResult.objChihou),
+                international = ToVenueResult(tempResult.objInternational)
+            };
+
+            return returnValue;
+        }
+
+        private static ST_VENUE_RESULT_INTERNAL NewVenueResult()
+        {
+            return new ST_VENUE_RESULT_INTERNAL() { szErrorCode = new byte[16], szErrorMessage = new byte[512] };
+        }
+
+        private static ST_VENUE_RESULT ToVenueResult(ST_VENUE_RESULT_INTERNAL source)
+        {
+            return new ST_VENUE_RESULT()
+            {
+                httpStatus = source.unHttpStatus,
+                betCount = source.unBetCount,
+                betAmount = source.unBetAmount,
+                errorCode = DecodeUtf8(source.szErrorCode),
+                errorMessage = DecodeUtf8(source.szErrorMessage)
+            };
+        }
+
+        /// <summary>
         /// 馬券購入用インスタンス取得
         /// </summary>
         /// <param name="place"></param>
@@ -733,7 +887,7 @@ namespace IpatHelper_DotNetSampleApl
             };
 
             return NativeMethods.GetBetInstance((byte)place, raceNo, (ushort)kaisaibi.Year, (byte)kaisaibi.Month, (byte)kaisaibi.Day, (byte)houshiki,
-                                                       (byte)shikibetsu, kingaku, Encoding.UTF8.GetBytes(kaime), ref betData);
+                                                       (byte)shikibetsu, kingaku, Encoding.UTF8.GetBytes(kaime + "\0"), ref betData);
         }
 
         /// <summary>
@@ -753,7 +907,7 @@ namespace IpatHelper_DotNetSampleApl
                 horseNo = new uint[5]
             };
 
-            return NativeMethods.GetBetInstanceWin5(kingaku, (ushort)kaisaibi.Year, (byte)kaisaibi.Month, (byte)kaisaibi.Day, Encoding.UTF8.GetBytes(kaime), ref objBetData);
+            return NativeMethods.GetBetInstanceWin5(kingaku, (ushort)kaisaibi.Year, (byte)kaisaibi.Month, (byte)kaisaibi.Day, Encoding.UTF8.GetBytes(kaime + "\0"), ref objBetData);
         }
 
         /// <summary>
@@ -806,7 +960,7 @@ namespace IpatHelper_DotNetSampleApl
         {
             return NativeMethods.BetWin5Auto(
                 (byte)mode,
-                axisUmaban == null ? null : Encoding.UTF8.GetBytes(axisUmaban),
+                axisUmaban == null ? null : Encoding.UTF8.GetBytes(axisUmaban + "\0"),
                 (ushort)betCount, kingaku,
                 (ushort)kaisaibi.Year, (byte)kaisaibi.Month, (byte)kaisaibi.Day);
         }

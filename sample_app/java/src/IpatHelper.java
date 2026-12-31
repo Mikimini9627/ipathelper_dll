@@ -6,6 +6,7 @@ import com.sun.jna.Native;
 import com.sun.jna.Platform;
 import com.sun.jna.Pointer;
 import com.sun.jna.Structure;
+import com.sun.jna.ptr.IntByReference;
 
 public class IpatHelper {
 
@@ -20,8 +21,8 @@ public class IpatHelper {
 		public int Deposit(int depositValue, short retryCount);
 		public int Withdraw(short retryCount);
 		public int GetPurchaseData(ST_PURCHASE_DATA_INTERNAL purchaseData);
-		// 変更: 値渡し → ポインタ渡し（ByReference）
-		public void ReleasePurchaseData(ST_PURCHASE_DATA_INTERNAL.ByReference purchaseData);
+		// JNA は Structure を既定でポインタ渡しする(取得に使った構造体をそのまま渡す)
+		public void ReleasePurchaseData(ST_PURCHASE_DATA_INTERNAL purchaseData);
 		// 開催年(usYear)は unsigned short。byte で渡すと 2020 が切り詰められるため short で受ける。
 		public int GetBetInstance(short place, byte raceNo,
 				short year, byte month, byte day, byte houshiki,
@@ -30,15 +31,19 @@ public class IpatHelper {
 		public int SetAutoDepositFlag(boolean enable, int depositValue, short confirmTimeout);
 		public int GetBetInstanceWin5(int kingaku, short year,
 				byte month, byte day, String kaime, ST_BET_DATA_WIN5 betData);
-		public int BetWin5(ST_BET_DATA_WIN5 betData, short waitMilliSeconds);
+		// DLL側は構造体の値渡し。JNAの既定はポインタ渡しのため ByValue で受ける(x86では必須)
+		public int BetWin5(ST_BET_DATA_WIN5.ByValue betData, short waitMilliSeconds);
 		public int BetWin5Auto(byte mode, String axisUmaban, short betCount,
 				int kingaku, short year, byte month, byte day);
 		public int GetOdds(short place, byte raceNo, byte shikibetsu, ST_ODDS_DATA_INTERNAL oddsData);
-		public void ReleaseOddsData(ST_ODDS_DATA_INTERNAL.ByReference oddsData);
+		public void ReleaseOddsData(ST_ODDS_DATA_INTERNAL oddsData);
 		public int GetRaceCard(short place, byte raceNo, ST_RACECARD_DATA_INTERNAL raceCardData);
-		public void ReleaseRaceCardData(ST_RACECARD_DATA_INTERNAL.ByReference raceCardData);
+		public void ReleaseRaceCardData(ST_RACECARD_DATA_INTERNAL raceCardData);
 		public int GetNotice(ST_NOTICE_DATA_INTERNAL noticeData);
-		public void ReleaseNoticeData(ST_NOTICE_DATA_INTERNAL.ByReference noticeData);
+		public void ReleaseNoticeData(ST_NOTICE_DATA_INTERNAL noticeData);
+		public int GetPurchaseSummary(ST_PURCHASE_DATA_INTERNAL purchaseData);
+		public int GetReceiptNumbers(int[] receiptNo, int capacity, IntByReference count);
+		public int GetLastResult(ST_LAST_RESULT_INTERNAL result);
 		public void SetLogCallback(LogCallback callback, int minLevel);
 	}
 
@@ -144,13 +149,16 @@ public class IpatHelper {
 
 	//購入フラグ
 	public class BetFlag{
-		public static final int BETFLAG_NORMAL = 1;
-		public static final int BETFLAG_WIN5 = 2;
-		public static final int BETFLAG_INTERNAL = 3;
+		public static final int BETFLAG_NORMAL = 0;
+		public static final int BETFLAG_WIN5 = 1;
+		public static final int BETFLAG_INTERNAL = 2;
 	}
 
 	//購入ステータス
 	public class DecisionFlag{
+		// その明細を解析できなかった。受付ごと取得できなかった場合はこの明細が1件だけ入り、
+		// 受付の金額(kingaku / payout)は 0 になる。
+		public static final int DECISIONFLAG_PARSE_FAILED = 0;
 		public static final int DECISIONFLAG_DEFAULT = 1;
 		public static final int DECISIONFLAG_NORMAL = 2;
 		public static final int DECISIONFLAG_DEADLINE = 3;
@@ -159,9 +167,9 @@ public class IpatHelper {
 		public static final int DECISIONFLAG_HIT = 6;
 		public static final int DECISIONFLAG_MISS = 7;
 		public static final int DECISIONFLAG_BACK = 8;
-		public static final int DECISIONFLAG_PARTCANCEL = 10;
-		public static final int DECISIONFLAG_INVALID = 11;
-		public static final int DECISIONFLAG_SALECANCEL = 12;
+		public static final int DECISIONFLAG_PARTCANCEL = 9;
+		public static final int DECISIONFLAG_INVALID = 10;
+		public static final int DECISIONFLAG_SALECANCEL = 11;
 	}
 
 	//曜日
@@ -193,6 +201,12 @@ public class IpatHelper {
 		// サービス時間外(FAILED_CHUOU / FAILED_CHIHOU と併せて立つ)。
 		// 投票受付時間外が最も多い原因で、即座に再試行しても必ず失敗する。
 		public static final int FAILED_OUT_OF_SERVICE = 64;
+		// 結果不明(他の失敗フラグと併せて立つ)。購入・入出金が成立している可能性があるため、
+		// 購入履歴と残高を確認するまで再実行しないこと。
+		public static final int RESULT_UNKNOWN = 128;
+		// 途中で失敗したが一部の馬券は購入済み(他の失敗フラグと併せて立つ)。
+		// 同じ買い目をそのまま渡し直すと二重に購入する。件数は GetLastResult で確認できる。
+		public static final int PARTIALLY_PURCHASED = 256;
 	}
 
 	//ログレベル
@@ -345,15 +359,59 @@ public class IpatHelper {
 			ticketData = null ;
 		}
 
-		// 変更: ポインタ渡し用の ByReference 内部クラスを追加
-		public static class ByReference extends ST_PURCHASE_DATA_INTERNAL implements Structure.ByReference {}
     }
 	
+	// 会場ごとの処理結果(ネイティブ側が直接書き込む領域)
+	public static class ST_VENUE_RESULT_INTERNAL extends Structure {
+
+		@Override
+		protected List<String> getFieldOrder() {
+			return Arrays.asList("httpStatus", "betCount", "betAmount", "errorCode", "errorMessage");
+		}
+
+		public int httpStatus;
+		public int betCount;
+		public int betAmount;
+		public byte[] errorCode = new byte[16];
+		public byte[] errorMessage = new byte[512];
+	}
+
+	// 直前に呼び出したAPIの結果(ネイティブ側が直接書き込む領域)
+	public static class ST_LAST_RESULT_INTERNAL extends Structure {
+
+		@Override
+		protected List<String> getFieldOrder() {
+			return Arrays.asList("chuou", "chihou", "international");
+		}
+
+		public ST_VENUE_RESULT_INTERNAL chuou;
+		public ST_VENUE_RESULT_INTERNAL chihou;
+		public ST_VENUE_RESULT_INTERNAL international;
+	}
+
+	// 会場ごとの処理結果
+	public static class ST_VENUE_RESULT {
+
+		public int httpStatus = 0;         // 最後に受信した応答のHTTPステータス(受信していなければ0)
+		public int betCount = 0;           // 購入が確定した件数(渡した順に先頭からこの件数までが購入済み)
+		public int betAmount = 0;          // 購入が確定した金額の合計(円)
+		public String errorCode = "";      // I-PATのエラーコード(無ければ空文字)
+		public String errorMessage = "";   // I-PATのエラーメッセージ(無ければ空文字)
+	}
+
+	// 直前に呼び出したAPIの結果
+	public static class ST_LAST_RESULT {
+
+		public ST_VENUE_RESULT chuou = new ST_VENUE_RESULT();          // 中央競馬(WIN5を含む)
+		public ST_VENUE_RESULT chihou = new ST_VENUE_RESULT();         // 地方競馬
+		public ST_VENUE_RESULT international = new ST_VENUE_RESULT();  // 海外競馬の購入
+	}
+
 	// 馬券情報
 	public static class ST_TICKET_DATA {
 		
 		public byte dayFlag;
-		public byte receiptNo;
+		public byte receiptNo;	// 符号付きのため 128 以上は負になり、256 以上は 0 になる(正確な番号は GetReceiptNumbers で取得する)
 		public byte hour;
 		public byte minute;
 		public int kingaku;
@@ -447,6 +505,9 @@ public class IpatHelper {
 			youbi = 0;
 			umabanNo = new int[5];
 		}
+
+		// 値渡し用の ByValue 内部クラス
+		public static class ByValue extends ST_BET_DATA_WIN5 implements Structure.ByValue {}
 	}
 
 	// オッズ明細
@@ -519,8 +580,6 @@ public class IpatHelper {
 			detailData = null;
 		}
 
-		// ポインタ渡し用の ByReference 内部クラス
-		public static class ByReference extends ST_ODDS_DATA_INTERNAL implements Structure.ByReference {}
 	};
 
 	// オッズ情報
@@ -646,8 +705,6 @@ public class IpatHelper {
 			raceStatus = RaceStatus.RACE_STATUS_UNKNOWN;
 		}
 
-		// ポインタ渡し用の ByReference 内部クラス
-		public static class ByReference extends ST_RACECARD_DATA_INTERNAL implements Structure.ByReference {}
 	};
 
 	// 出馬表情報
@@ -738,8 +795,6 @@ public class IpatHelper {
 			itemData = null;
 		}
 
-		// ポインタ渡し用の ByReference 内部クラス
-		public static class ByReference extends ST_NOTICE_DATA_INTERNAL implements Structure.ByReference {}
 	};
 
 	// お知らせ一覧の1件
@@ -839,15 +894,13 @@ public class IpatHelper {
 		
 		int returnValue = m_iPatHelperInvoker.GetPurchaseData(tempPurchase);
 		if ((returnValue & 1) != 1) {
-			ST_PURCHASE_DATA_INTERNAL.ByReference ref = new ST_PURCHASE_DATA_INTERNAL.ByReference();
-			ref.useMemory(tempPurchase.getPointer(), 0);
-			m_iPatHelperInvoker.ReleasePurchaseData(ref);
+			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
 			return returnValue;
 		}
 
 		purchaseData.remainBetCount = tempPurchase.remainBetCount;
 		purchaseData.balance = tempPurchase.balance;
-		purchaseData.dayHaraimodosi = tempPurchase.dayPurchase;
+		purchaseData.dayPurchase = tempPurchase.dayPurchase;
 		purchaseData.dayHaraimodosi = tempPurchase.dayHaraimodosi;
 		purchaseData.totalPurchase = tempPurchase.totalPurchase;
 		purchaseData.totalHaraimodosi = tempPurchase.totalHaraimodosi;
@@ -855,9 +908,7 @@ public class IpatHelper {
 		purchaseData.ticketData = new ST_TICKET_DATA[tempPurchase.ticketCount];
 		
 		if(tempPurchase.ticketCount <= 0) {
-			ST_PURCHASE_DATA_INTERNAL.ByReference ref = new ST_PURCHASE_DATA_INTERNAL.ByReference();
-			ref.useMemory(tempPurchase.getPointer(), 0);
-			m_iPatHelperInvoker.ReleasePurchaseData(ref);
+			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
 			return returnValue;
 		}
 		
@@ -877,9 +928,7 @@ public class IpatHelper {
 			purchaseData.ticketData[i].detailData = new ST_TICKET_DATA_DETAIL[ticketDataList.ticketList[i].detailCount];
 
 			if(ticketDataList.ticketList[i].detailCount <= 0) {
-			ST_PURCHASE_DATA_INTERNAL.ByReference ref = new ST_PURCHASE_DATA_INTERNAL.ByReference();
-			ref.useMemory(tempPurchase.getPointer(), 0);
-			m_iPatHelperInvoker.ReleasePurchaseData(ref);
+			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
 				return returnValue;
 			}
 			
@@ -891,7 +940,75 @@ public class IpatHelper {
 			}
 		}
 
+		// データの複製が終わったら、取得と同時にネイティブ側のメモリを解放する
+		m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
+
 		return returnValue;
+	}
+
+	//残高・購入可能件数・当日/累計の金額だけを取得する(馬券の明細を取得しないため短時間で終わる)
+	public int GetPurchaseSummary(ST_PURCHASE_DATA purchaseData) {
+
+		ST_PURCHASE_DATA_INTERNAL tempPurchase = new ST_PURCHASE_DATA_INTERNAL();
+
+		int returnValue = m_iPatHelperInvoker.GetPurchaseSummary(tempPurchase);
+
+		purchaseData.remainBetCount = tempPurchase.remainBetCount;
+		purchaseData.balance = tempPurchase.balance;
+		purchaseData.dayPurchase = tempPurchase.dayPurchase;
+		purchaseData.dayHaraimodosi = tempPurchase.dayHaraimodosi;
+		purchaseData.totalPurchase = tempPurchase.totalPurchase;
+		purchaseData.totalHaraimodosi = tempPurchase.totalHaraimodosi;
+		purchaseData.ticketCount = 0;
+		purchaseData.ticketData = new ST_TICKET_DATA[0];
+
+		return returnValue;
+	}
+
+	//直前の GetPurchaseData の受付番号を取得する(通信は行わない)。取得できない場合は空の配列。
+	//i 番目が ticketData[i] の受付番号で、256 以上の番号も取得できる
+	public int[] GetReceiptNumbers() {
+
+		// まず件数だけを受け取り、必要な大きさの配列を用意してから取得し直す
+		IntByReference count = new IntByReference(0);
+		int returnValue = m_iPatHelperInvoker.GetReceiptNumbers(null, 0, count);
+		if ((returnValue & ReturnValue.SUCCESS) == 0 || count.getValue() <= 0) {
+			return new int[0];
+		}
+
+		int[] receiptNumbers = new int[count.getValue()];
+		returnValue = m_iPatHelperInvoker.GetReceiptNumbers(receiptNumbers, receiptNumbers.length, count);
+		if ((returnValue & ReturnValue.SUCCESS) == 0) {
+			return new int[0];
+		}
+
+		return Arrays.copyOf(receiptNumbers, count.getValue());
+	}
+
+	//直前に呼び出したAPIの詳しい結果を取得する(通信は行わない)。
+	//通信を伴うAPIを呼び出すたびに初期化されるため、失敗した直後に呼び出すこと
+	public int GetLastResult(ST_LAST_RESULT result) {
+
+		ST_LAST_RESULT_INTERNAL tempResult = new ST_LAST_RESULT_INTERNAL();
+
+		int returnValue = m_iPatHelperInvoker.GetLastResult(tempResult);
+
+		result.chuou = ToVenueResult(tempResult.chuou);
+		result.chihou = ToVenueResult(tempResult.chihou);
+		result.international = ToVenueResult(tempResult.international);
+
+		return returnValue;
+	}
+
+	private static ST_VENUE_RESULT ToVenueResult(ST_VENUE_RESULT_INTERNAL source) {
+
+		ST_VENUE_RESULT venue = new ST_VENUE_RESULT();
+		venue.httpStatus = source.httpStatus;
+		venue.betCount = source.betCount;
+		venue.betAmount = source.betAmount;
+		venue.errorCode = Utf8ToString(source.errorCode);
+		venue.errorMessage = Utf8ToString(source.errorMessage);
+		return venue;
 	}
 
 	//ベットインスタンス取得
@@ -921,7 +1038,11 @@ public class IpatHelper {
 
 	//投票(Win5)
 	public int BetWin5(ST_BET_DATA_WIN5 betData, int waitMilliSeconds) {
-		return m_iPatHelperInvoker.BetWin5(betData, (short)waitMilliSeconds);
+		ST_BET_DATA_WIN5.ByValue value = new ST_BET_DATA_WIN5.ByValue();
+		value.kingaku = betData.kingaku;
+		value.youbi = betData.youbi;
+		value.umabanNo = betData.umabanNo;
+		return m_iPatHelperInvoker.BetWin5(value, (short)waitMilliSeconds);
 	}
 
 	//オッズ取得(中央競馬・地方競馬・海外競馬に対応)
@@ -939,9 +1060,7 @@ public class IpatHelper {
 
 		// 取得失敗・明細なしはここで解放して戻る
 		if ((returnValue & 1) != 1 || tempOdds.detailCount <= 0 || tempOdds.detailData == null) {
-			ST_ODDS_DATA_INTERNAL.ByReference ref = new ST_ODDS_DATA_INTERNAL.ByReference();
-			ref.useMemory(tempOdds.getPointer(), 0);
-			m_iPatHelperInvoker.ReleaseOddsData(ref);
+			m_iPatHelperInvoker.ReleaseOddsData(tempOdds);
 			return returnValue;
 		}
 
@@ -952,9 +1071,7 @@ public class IpatHelper {
 		}
 
 		// 取得と同時にネイティブ側のメモリを解放する
-		ST_ODDS_DATA_INTERNAL.ByReference ref = new ST_ODDS_DATA_INTERNAL.ByReference();
-		ref.useMemory(tempOdds.getPointer(), 0);
-		m_iPatHelperInvoker.ReleaseOddsData(ref);
+		m_iPatHelperInvoker.ReleaseOddsData(tempOdds);
 
 		return returnValue;
 	}
@@ -979,9 +1096,7 @@ public class IpatHelper {
 
 		// 取得失敗・明細なしはここで解放して戻る
 		if ((returnValue & 1) != 1 || tempRaceCard.entryCount <= 0 || tempRaceCard.entryData == null) {
-			ST_RACECARD_DATA_INTERNAL.ByReference ref = new ST_RACECARD_DATA_INTERNAL.ByReference();
-			ref.useMemory(tempRaceCard.getPointer(), 0);
-			m_iPatHelperInvoker.ReleaseRaceCardData(ref);
+			m_iPatHelperInvoker.ReleaseRaceCardData(tempRaceCard);
 			return returnValue;
 		}
 
@@ -992,9 +1107,7 @@ public class IpatHelper {
 		}
 
 		// 取得と同時にネイティブ側のメモリを解放する
-		ST_RACECARD_DATA_INTERNAL.ByReference ref = new ST_RACECARD_DATA_INTERNAL.ByReference();
-		ref.useMemory(tempRaceCard.getPointer(), 0);
-		m_iPatHelperInvoker.ReleaseRaceCardData(ref);
+		m_iPatHelperInvoker.ReleaseRaceCardData(tempRaceCard);
 
 		return returnValue;
 	}
@@ -1035,9 +1148,7 @@ public class IpatHelper {
 		// 取得失敗・一覧なしはここで解放して戻る
 		if ((returnValue & ReturnValue.SUCCESS) != ReturnValue.SUCCESS
 				|| tempNotice.itemCount <= 0 || tempNotice.itemData == null) {
-			ST_NOTICE_DATA_INTERNAL.ByReference ref = new ST_NOTICE_DATA_INTERNAL.ByReference();
-			ref.useMemory(tempNotice.getPointer(), 0);
-			m_iPatHelperInvoker.ReleaseNoticeData(ref);
+			m_iPatHelperInvoker.ReleaseNoticeData(tempNotice);
 			return returnValue;
 		}
 
@@ -1056,9 +1167,7 @@ public class IpatHelper {
 		}
 
 		// 取得と同時にネイティブ側のメモリを解放する
-		ST_NOTICE_DATA_INTERNAL.ByReference ref = new ST_NOTICE_DATA_INTERNAL.ByReference();
-		ref.useMemory(tempNotice.getPointer(), 0);
-		m_iPatHelperInvoker.ReleaseNoticeData(ref);
+		m_iPatHelperInvoker.ReleaseNoticeData(tempNotice);
 
 		return returnValue;
 	}

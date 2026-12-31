@@ -75,10 +75,13 @@ RACE_STATUS_UNKNOWN = 0xFF      # 取得できなかった
 DAYTYPE_TODAY = 1
 DAYTYPE_BEFORE = 2
 
-BETFLAG_NORMAL = 1
-BETFLAG_WIN5 = 2
-BETFLAG_INTERNAL = 3
+BETFLAG_NORMAL = 0
+BETFLAG_WIN5 = 1
+BETFLAG_INTERNAL = 2
 
+# その明細を解析できなかった。受付ごと取得できなかった場合はこの明細が1件だけ入り、
+# 受付の金額(Kingaku / Payout)は 0 になる。
+DECISIONFLAG_PARSE_FAILED = 0
 DECISIONFLAG_DEFAULT = 1
 DECISIONFLAG_NORMAL = 2
 DECISIONFLAG_DEADLINE = 3
@@ -87,9 +90,9 @@ DECISIONFLAG_FLATMATESCANCEL = 5
 DECISIONFLAG_HIT = 6
 DECISIONFLAG_MISS = 7
 DECISIONFLAG_BACK = 8
-DECISIONFLAG_PARTCANCEL = 10
-DECISIONFLAG_INVALID = 11
-DECISIONFLAG_SALECANCEL = 12
+DECISIONFLAG_PARTCANCEL = 9
+DECISIONFLAG_INVALID = 10
+DECISIONFLAG_SALECANCEL = 11
 
 WEEKDAY_SUNDAY = 1
 WEEKDAY_MONDAY = 2
@@ -108,6 +111,12 @@ FAILED_COMMUNICATE_CHIHOU = 32
 # サービス時間外(FAILED_CHUOU / FAILED_CHIHOU と併せて立つ)。
 # 投票受付時間外が最も多い原因で、即座に再試行しても必ず失敗する。
 FAILED_OUT_OF_SERVICE = 64
+# 結果不明(他の失敗フラグと併せて立つ)。購入・入出金が成立している可能性があるため、
+# 購入履歴と残高を確認するまで再実行しないこと。
+RESULT_UNKNOWN = 128
+# 途中で失敗したが一部の馬券は購入済み(他の失敗フラグと併せて立つ)。
+# 同じ買い目をそのまま渡し直すと二重に購入する。件数は get_last_result で確認できる。
+PARTIALLY_PURCHASED = 256
 
 DEFAULT_RETRY_COUNT = 10
 DEFAULT_WAIT_TIME = 1000
@@ -131,7 +140,7 @@ _logHandler = None
 class ST_TICKET_DATA:
     def __init__(self):
         self.DayFlag = 0
-        self.ReceiptNo = 0
+        self.ReceiptNo = 0   # 256以上は0になる(正確な番号は get_receipt_numbers で取得する)
         self.Hour = 0
         self.Minute = 0
         self.Kingaku = 0
@@ -187,12 +196,12 @@ class ST_NOTICE_DATA:
 
 #構造体マーシャリング用クラス
 class ST_TICKET_DATA_DETAIL(Structure):
-    _fields_ = [("DecisionFlag", c_byte), ("BetFlag", c_byte), ("Kaisai", c_ushort), ("RaceNo", c_byte), \
-        ("Week", c_byte), ("Method", c_byte), ("Type", c_byte), ("HorseNo1", c_uint), 
-        ("HorseNo2", c_uint), ("HorseNo3", c_uint), ("HorseNo4", c_uint), ("HorseNo5", c_uint), ("Multi", c_byte)]
+    _fields_ = [("DecisionFlag", c_ubyte), ("BetFlag", c_ubyte), ("Kaisai", c_ushort), ("RaceNo", c_ubyte), \
+        ("Week", c_ubyte), ("Method", c_ubyte), ("Type", c_ubyte), ("HorseNo1", c_uint), 
+        ("HorseNo2", c_uint), ("HorseNo3", c_uint), ("HorseNo4", c_uint), ("HorseNo5", c_uint), ("Multi", c_ubyte)]
 
 class ST_TICKET_DATA_INTERNAL(Structure):
-    _fields_ = [("DayFlag", c_byte), ("ReceiptNo", c_byte), ("Hour", c_byte), ("Minute", c_byte), \
+    _fields_ = [("DayFlag", c_ubyte), ("ReceiptNo", c_ubyte), ("Hour", c_ubyte), ("Minute", c_ubyte), \
         ("Kingaku", c_uint), ("Payout", c_uint), ("DetailCount", c_uint), ("DetailData", c_void_p)]
 
 class ST_PURCHASE_DATA_INTERNAL(Structure):
@@ -200,36 +209,36 @@ class ST_PURCHASE_DATA_INTERNAL(Structure):
          ("DayHaraimodosi", c_uint), ("TotalPurchase", c_uint), ("TotalHaraimodosi", c_uint), ("TicketCount", c_uint), ("TicketData", c_void_p)]
 
 class ST_BET_DATA(Structure):
-    _fields_ = [("Place", c_ushort), ("RaceNo", c_byte), ("Youbi", c_byte), ("Kaikata", c_byte),\
-         ("Shikibetsu", c_byte), ("Kingaku", c_uint), ("Umaban", c_uint * 3), ("TotalAmount", c_long),\
-         ("Multi", c_byte)]  # Multi: マルチかどうか(0:通常 1:マルチ)
+    _fields_ = [("Place", c_ushort), ("RaceNo", c_ubyte), ("Youbi", c_ubyte), ("Kaikata", c_ubyte),\
+         ("Shikibetsu", c_ubyte), ("Kingaku", c_uint), ("Umaban", c_uint * 3), ("TotalAmount", c_uint),\
+         ("Multi", c_ubyte)]  # Multi: マルチかどうか(0:通常 1:マルチ)
 
 class ST_BET_DATA_WIN5(Structure):
-    _fields_ = [("Kingaku", c_uint), ("Youbi", c_byte), ("Umaban", c_uint * 5)]
+    _fields_ = [("Kingaku", c_uint), ("Youbi", c_ubyte), ("Umaban", c_uint * 5)]
 
 class ST_ODDS_DETAIL(Structure):
-    _fields_ = [("Type", c_byte), ("Horse1", c_byte), ("Horse2", c_byte), ("Horse3", c_byte), \
-        ("Status", c_byte), ("Odds", c_uint), ("OddsHigh", c_uint)]
+    _fields_ = [("Type", c_ubyte), ("Horse1", c_ubyte), ("Horse2", c_ubyte), ("Horse3", c_ubyte), \
+        ("Status", c_ubyte), ("Odds", c_uint), ("OddsHigh", c_uint)]
 
 class ST_ODDS_DATA_INTERNAL(Structure):
-    _fields_ = [("Place", c_ushort), ("RaceNo", c_byte), ("OddsTime", c_char * 8), \
+    _fields_ = [("Place", c_ushort), ("RaceNo", c_ubyte), ("OddsTime", c_char * 8), \
         ("DetailCount", c_uint), ("DetailData", c_void_p)]
 
 class ST_ENTRY_DETAIL(Structure):
     # 文字列フィールド(HorseName/Sex/JockeyName/TrainerName)はUTF-8のbytes。
     # 利用時は .decode('utf-8') で文字列化する。
-    _fields_ = [("Wakuban", c_byte), ("Umaban", c_byte), \
-        ("HorseName", c_char * 64), ("Sex", c_char * 8), ("Age", c_byte), \
-        ("WeightStatus", c_byte), ("Weight", c_ushort), \
-        ("WeightDiffCode", c_byte), ("WeightDiff", c_ushort), ("Apprentice", c_byte), \
+    _fields_ = [("Wakuban", c_ubyte), ("Umaban", c_ubyte), \
+        ("HorseName", c_char * 64), ("Sex", c_char * 8), ("Age", c_ubyte), \
+        ("WeightStatus", c_ubyte), ("Weight", c_ushort), \
+        ("WeightDiffCode", c_ubyte), ("WeightDiff", c_ushort), ("Apprentice", c_ubyte), \
         ("JockeyName", c_char * 48), ("Burden", c_ushort), ("TrainerName", c_char * 48), \
-        ("WinPopular", c_ushort), ("WinOddsStatus", c_byte), ("WinOdds", c_uint), \
-        ("PlaceOddsStatus", c_byte), ("PlaceOddsLow", c_uint), ("PlaceOddsHigh", c_uint)]
+        ("WinPopular", c_ushort), ("WinOddsStatus", c_ubyte), ("WinOdds", c_uint), \
+        ("PlaceOddsStatus", c_ubyte), ("PlaceOddsLow", c_uint), ("PlaceOddsHigh", c_uint)]
 
 class ST_RACECARD_DATA_INTERNAL(Structure):
     # ネイティブ側が直接書き込む領域のため、順序・型が DLL 側の ST_RACECARD_DATA と
     # 一致していないとメモリ破壊になる。
-    _fields_ = [("Place", c_ushort), ("RaceNo", c_byte), ("OddsTime", c_char * 8), \
+    _fields_ = [("Place", c_ushort), ("RaceNo", c_ubyte), ("OddsTime", c_char * 8), \
         ("EntryCount", c_uint), ("EntryData", c_void_p), ("RaceName", c_char * 128), \
         ("Deadline", c_char * 8), ("RaceStatus", c_ubyte)]
 
@@ -242,6 +251,16 @@ class ST_NOTICE_DATA_INTERNAL(Structure):
     # 一致していないとメモリ破壊になる。
     _fields_ = [("Message", c_char * 2048), ("NoticeNo", c_char * 16), \
         ("NoticeType", c_char * 8), ("ItemCount", c_uint), ("ItemData", c_void_p)]
+
+class ST_VENUE_RESULT(Structure):
+    # 会場ごとの処理結果。BetCount は購入が確定した件数で、渡した順に先頭からこの件数までが購入済み。
+    # ErrorCode / ErrorMessage は UTF-8 の bytes。利用時は .decode('utf-8') で文字列化する。
+    _fields_ = [("HttpStatus", c_uint), ("BetCount", c_uint), ("BetAmount", c_uint), \
+        ("ErrorCode", c_char * 16), ("ErrorMessage", c_char * 512)]
+
+class ST_LAST_RESULT(Structure):
+    # 直前に呼び出したAPIの結果。中央競馬(WIN5を含む) / 地方競馬 / 海外競馬の購入
+    _fields_ = [("Chuou", ST_VENUE_RESULT), ("Chihou", ST_VENUE_RESULT), ("International", ST_VENUE_RESULT)]
 
 def init():
     '''
@@ -287,31 +306,31 @@ def init():
     lib.ReleasePurchaseData.argtypes = [POINTER(ST_PURCHASE_DATA_INTERNAL)]
 
     lib.GetBetInstance.restype = c_uint
-    lib.GetBetInstance.argtypes = [c_ushort, c_byte, c_ushort, c_byte, c_byte, c_byte, c_byte, c_uint, c_char_p, c_void_p]
+    lib.GetBetInstance.argtypes = [c_ushort, c_ubyte, c_ushort, c_ubyte, c_ubyte, c_ubyte, c_ubyte, c_uint, c_char_p, c_void_p]
 
     lib.Bet.restype = c_uint
     lib.Bet.argtypes = [c_void_p, c_ushort, c_ushort]
 
     lib.GetBetInstanceWin5.restype = c_uint
-    lib.GetBetInstanceWin5.argtypes = [c_uint, c_ushort, c_byte, c_byte, c_char_p, c_void_p]
+    lib.GetBetInstanceWin5.argtypes = [c_uint, c_ushort, c_ubyte, c_ubyte, c_char_p, c_void_p]
 
     lib.BetWin5.restype = c_uint
     lib.BetWin5.argtypes = [ST_BET_DATA_WIN5, c_ushort]
 
     lib.BetWin5Auto.restype = c_uint
-    lib.BetWin5Auto.argtypes = [c_byte, c_char_p, c_ushort, c_uint, c_ushort, c_byte, c_byte]
+    lib.BetWin5Auto.argtypes = [c_ubyte, c_char_p, c_ushort, c_uint, c_ushort, c_ubyte, c_ubyte]
 
     lib.SetAutoDepositFlag.restype = c_uint
     lib.SetAutoDepositFlag.argtypes = [c_bool, c_uint, c_ushort]
 
     lib.GetOdds.restype = c_uint
-    lib.GetOdds.argtypes = [c_ushort, c_byte, c_byte, c_void_p]
+    lib.GetOdds.argtypes = [c_ushort, c_ubyte, c_ubyte, c_void_p]
 
     lib.ReleaseOddsData.restype = None
     lib.ReleaseOddsData.argtypes = [POINTER(ST_ODDS_DATA_INTERNAL)]
 
     lib.GetRaceCard.restype = c_uint
-    lib.GetRaceCard.argtypes = [c_ushort, c_byte, c_void_p]
+    lib.GetRaceCard.argtypes = [c_ushort, c_ubyte, c_void_p]
 
     lib.ReleaseRaceCardData.restype = None
     lib.ReleaseRaceCardData.argtypes = [POINTER(ST_RACECARD_DATA_INTERNAL)]
@@ -321,6 +340,19 @@ def init():
 
     lib.ReleaseNoticeData.restype = None
     lib.ReleaseNoticeData.argtypes = [POINTER(ST_NOTICE_DATA_INTERNAL)]
+
+    # 以下の3つは後から追加された関数。旧版のDLLでも読み込めるよう、存在するときだけ設定する
+    if hasattr(lib, "GetPurchaseSummary"):
+        lib.GetPurchaseSummary.restype = c_uint
+        lib.GetPurchaseSummary.argtypes = [c_void_p]
+
+    if hasattr(lib, "GetReceiptNumbers"):
+        lib.GetReceiptNumbers.restype = c_uint
+        lib.GetReceiptNumbers.argtypes = [POINTER(c_uint), c_uint, POINTER(c_uint)]
+
+    if hasattr(lib, "GetLastResult"):
+        lib.GetLastResult.restype = c_uint
+        lib.GetLastResult.argtypes = [POINTER(ST_LAST_RESULT)]
 
     if maxsize > 2 ** 32:
         windll.kernel32.FreeLibrary.argtypes = [wintypes.HMODULE]
@@ -486,6 +518,61 @@ def get_purchase_data(purchaseData : ST_PURCHASE_DATA) -> int:
     lib.ReleasePurchaseData(byref(tempPurchaseData))
 
     return returnValue
+
+def get_purchase_summary(purchaseData : ST_PURCHASE_DATA) -> int:
+    '''
+        残高・購入可能件数・当日/累計の金額だけを取得する(馬券の明細を取得しないため短時間で終わる)
+    '''
+
+    global lib
+
+    tempPurchaseData = ST_PURCHASE_DATA_INTERNAL()
+    returnValue = lib.GetPurchaseSummary(byref(tempPurchaseData))
+
+    purchaseData.AvailableBetCount = tempPurchaseData.AvailableBetCount
+    purchaseData.Balance = tempPurchaseData.Balance
+    purchaseData.DayPurchase = tempPurchaseData.DayPurchase
+    purchaseData.DayHaraimodosi = tempPurchaseData.DayHaraimodosi
+    purchaseData.TotalPurchase = tempPurchaseData.TotalPurchase
+    purchaseData.TotalHaraimodosi = tempPurchaseData.TotalHaraimodosi
+    purchaseData.TicketCount = 0
+    purchaseData.TicketData = []
+
+    return returnValue
+
+def get_receipt_numbers(receiptNumbers : list) -> int:
+    '''
+        直前の get_purchase_data の受付番号を取得する(通信は行わない)
+        i番目が TicketData[i] の受付番号で、256以上の番号も取得できる
+    '''
+
+    global lib
+
+    receiptNumbers.clear()
+
+    # まず件数だけを受け取り、必要な大きさの配列を用意してから取得し直す
+    count = c_uint(0)
+    returnValue = lib.GetReceiptNumbers(None, 0, byref(count))
+    if (returnValue & SUCCESS) != SUCCESS or count.value == 0:
+        return returnValue
+
+    capacity = count.value
+    buffer = (c_uint * capacity)()
+    returnValue = lib.GetReceiptNumbers(buffer, capacity, byref(count))
+    if (returnValue & SUCCESS) == SUCCESS:
+        receiptNumbers.extend(buffer[:count.value])
+
+    return returnValue
+
+def get_last_result(lastResult : ST_LAST_RESULT) -> int:
+    '''
+        直前に呼び出したAPIの詳しい結果を取得する(通信は行わない)
+        通信を伴うAPIを呼び出すたびに初期化されるため、失敗した直後に呼び出すこと
+    '''
+
+    global lib
+
+    return lib.GetLastResult(byref(lastResult))
 
 def get_bet_instance(kaisai : int, raceNo : int, year : int, month : int, day : int, \
                     houshiki : int, shikibetsu : int, kingaku : int, kaime : str, betData : ST_BET_DATA) -> int:

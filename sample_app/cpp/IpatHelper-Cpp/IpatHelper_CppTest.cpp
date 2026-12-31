@@ -11,6 +11,28 @@ static bool isSuccess(unsigned int unReturn)
 	return (unReturn & (unsigned int)RETURN_VALUE::SUCCESS) != 0;
 }
 
+// 購入に失敗したとき、そのまま再実行してよいかを表示する
+static void printBetFailure(unsigned int unReturn)
+{
+	// 直前のAPIの結果。次の通信で初期化されるため、失敗した直後に取得する
+	ST_LAST_RESULT objResult = {};
+	GetLastResult(&objResult);
+	cout << "  Chuou: " << objResult.objChuou.szErrorCode << " " << objResult.objChuou.szErrorMessage << endl; // UTF-8
+	cout << "  Chihou: " << objResult.objChihou.szErrorCode << " " << objResult.objChihou.szErrorMessage << endl;
+	cout << "  International: " << objResult.objInternational.szErrorCode << " " << objResult.objInternational.szErrorMessage << endl;
+
+	if (unReturn & (unsigned int)RETURN_VALUE::RESULT_UNKNOWN) {
+		// 購入が成立している可能性がある。GetPurchaseData で履歴を確かめるまで再実行しないこと
+		cout << "Result unknown. Check the purchase history before retrying." << endl;
+	}
+	if (unReturn & (unsigned int)RETURN_VALUE::PARTIALLY_PURCHASED) {
+		// 一部は購入済み。同じ買い目をそのまま渡し直すと二重に購入する
+		cout << "Partially purchased: chuou=" << objResult.objChuou.unBetCount
+			<< " chihou=" << objResult.objChihou.unBetCount
+			<< " international=" << objResult.objInternational.unBetCount << endl;
+	}
+}
+
 // DLL 内部のログを受け取るコールバック。入出金はサーバがエラーコードを返さないため、
 // 失敗の原因を知るにはこのコールバックが唯一の手段になる。
 // 呼び出し規約は __cdecl。コールバックの中から本 DLL の API を呼び返さないこと(デッドロックする)。
@@ -108,11 +130,18 @@ int main()
 	}
 	ReleaseRaceCardData(&objRaceCard);
 
+	// 開催日。DLL は日本時間の前日〜6日後だけを受け付ける
+	SYSTEMTIME stToday = {};
+	GetLocalTime(&stToday);
+	const unsigned short usYear = stToday.wYear;
+	const unsigned char ucMonth = (unsigned char)stToday.wMonth;
+	const unsigned char ucDay = (unsigned char)stToday.wDay;
+
 	// 馬券購入用のインスタンス取得
 	// 金額は100円単位。1回の送信あたりの合計購入金額は MAX_TOTAL_AMOUNT_PER_SEND(1,000,000円)が上限。
 	// 買い目の馬番は1〜18(海外は1〜24)。範囲外や方式・式別と列数が合わない買い目は失敗する。
 	ST_BET_DATA objBetData = { 0 };
-	unReturn = GetBetInstance((unsigned short)KAISAI::NAKAYAMA, 11, 2020, 12, 27,
+	unReturn = GetBetInstance((unsigned short)KAISAI::NAKAYAMA, 11, usYear, ucMonth, ucDay,
 		(unsigned char)HOUSHIKI::FORMATION, (unsigned char)SHIKIBETSU::TRIO, 100, "9-13-7,3,8,10", &objBetData);
 	if (!isSuccess(unReturn)) {
 		cout << "Get Bet Instance Error" << endl;
@@ -128,6 +157,7 @@ int main()
 	unReturn = Bet(vctBetData.data(), (unsigned short)vctBetData.size());
 	if (!isSuccess(unReturn)) {
 		cout << "Bet Error" << endl;
+		printBetFailure(unReturn);
 		Logout();
 		SetLogCallback(nullptr, LOG_LEVEL_INFO);
 		return 1;
@@ -137,19 +167,23 @@ int main()
 	// 三連単軸1頭ながしマルチ 軸=9 / 相手=3,7,8,10 (中山 11R、100円)。
 	// マルチ指定時は生成された objMulti.ucMulti に 1 が設定され、unTotalAmount に合計額が入る。
 	ST_BET_DATA objMulti = { 0 };
-	unReturn = GetBetInstance((unsigned short)KAISAI::NAKAYAMA, 11, 2020, 12, 27,
+	unReturn = GetBetInstance((unsigned short)KAISAI::NAKAYAMA, 11, usYear, ucMonth, ucDay,
 		(unsigned char)HOUSHIKI::WHEEL_MULTI_AXIS1, (unsigned char)SHIKIBETSU::TRIFECTA,
 		100, "9-3,7,8,10", &objMulti);
 	if (isSuccess(unReturn)) {
 		cout << "Multi: multi=" << (int)objMulti.ucMulti
 			<< " total=" << objMulti.unTotalAmount << " yen" << endl;
 		vector<ST_BET_DATA> vctMulti = { objMulti };
-		Bet(vctMulti.data(), (unsigned short)vctMulti.size());
+		unReturn = Bet(vctMulti.data(), (unsigned short)vctMulti.size());
+		if (!isSuccess(unReturn)) {
+			cout << "Bet(Multi) Error" << endl;
+			printBetFailure(unReturn);
+		}
 	}
 
 	// 馬券購入用のインスタンス取得(WIN5)
 	ST_BET_DATA_WIN5 objBetDataWin5 = { 0 };
-	unReturn = GetBetInstanceWin5(100, 2020, 12, 27, "14-9,13-12-2-1,3,4,5", &objBetDataWin5);
+	unReturn = GetBetInstanceWin5(100, usYear, ucMonth, ucDay, "14-9,13-12-2-1,3,4,5", &objBetDataWin5);
 	if (!isSuccess(unReturn)) {
 		cout << "Get Bet Instance(Win5) Error" << endl;
 		Logout();
@@ -161,6 +195,7 @@ int main()
 	unReturn = BetWin5(objBetDataWin5);
 	if (!isSuccess(unReturn)) {
 		cout << "Bet(Win5) Error" << endl;
+		printBetFailure(unReturn);
 		Logout();
 		SetLogCallback(nullptr, LOG_LEVEL_INFO);
 		return 1;
@@ -170,7 +205,7 @@ int main()
 	// 買い目はサーバが生成してそのまま購入されるため、内容を事前に確認することはできない。
 	// 実際に購入されるので、有効化する前に必ず利用者の確認を取ること。
 	//
-	// unReturn = BetWin5Auto((unsigned char)WIN5_AUTO_SELECT, "3,0,7,0,12", 5, 100, 2020, 12, 27);
+	// unReturn = BetWin5Auto((unsigned char)WIN5_AUTO_SELECT, "3,0,7,0,12", 5, 100, usYear, ucMonth, ucDay);
 
 	// ログアウト処理実行
 	Logout();
