@@ -58,8 +58,11 @@ namespace IpatHelper_DotNetSampleApl
                 }
             }
 
+            //開催日。DLLは日本時間の前日〜6日後だけを受け付ける
+            DateTime kaisaibi = DateTime.Today;
+
             //馬券購入用のインスタンス取得
-            returnValue = IpatHelper.GetBetInstance(IpatHelper.Kaisai.NAKAYAMA, 11, DateTime.Parse("2020/12/27"),
+            returnValue = IpatHelper.GetBetInstance(IpatHelper.Kaisai.NAKAYAMA, 11, kaisaibi,
                 IpatHelper.Houshiki.FORMATION, IpatHelper.Shikibetsu.TRIO, 100, "9-13-7,3,8,10", out IpatHelper.ST_BET_DATA objBetData);
             if (!IsSuccess(returnValue))
             {
@@ -73,12 +76,13 @@ namespace IpatHelper_DotNetSampleApl
             if (!IsSuccess(returnValue))
             {
                 Console.WriteLine("Bet Error");
+                PrintBetFailure(returnValue);
                 IpatHelper.Logout();
                 return;
             }
 
             //馬券購入用のインスタンス取得(WIN5)
-            returnValue = IpatHelper.GetBetInstanceWin5(100, DateTime.Parse("2020/12/27"),
+            returnValue = IpatHelper.GetBetInstanceWin5(100, kaisaibi,
                 "14-9,13-12-2-1,3,4,5", out IpatHelper.ST_BET_DATA_WIN5 objBetDataWin5);
             if (!IsSuccess(returnValue))
             {
@@ -92,12 +96,32 @@ namespace IpatHelper_DotNetSampleApl
             if (!IsSuccess(returnValue))
             {
                 Console.WriteLine("Bet(Win5) Error");
+                PrintBetFailure(returnValue);
                 IpatHelper.Logout();
                 return;
             }
 
             //ログアウト処理実行
             IpatHelper.Logout();
+        }
+
+        //購入に失敗したとき、そのまま再実行してよいかを表示する
+        private static void PrintBetFailure(uint returnValue)
+        {
+            //直前のAPIの結果。次の通信で初期化されるため、失敗した直後に取得する
+            IpatHelper.GetLastResult(out IpatHelper.ST_LAST_RESULT result);
+            Console.WriteLine($"  中央: {result.chuou.errorCode} {result.chuou.errorMessage}");
+            Console.WriteLine($"  地方: {result.chihou.errorCode} {result.chihou.errorMessage}");
+            Console.WriteLine($"  海外: {result.international.errorCode} {result.international.errorMessage}");
+
+            if ((returnValue & (uint)IpatHelper.RETURN_VALUE.RESULT_UNKNOWN) != 0)
+            {
+                Console.WriteLine("購入が成立している可能性があります。購入履歴を確認するまで再実行しないでください。");
+            }
+            if ((returnValue & (uint)IpatHelper.RETURN_VALUE.PARTIALLY_PURCHASED) != 0)
+            {
+                Console.WriteLine($"一部は購入済みです。(中央 {result.chuou.betCount}件 / 地方 {result.chihou.betCount}件 / 海外 {result.international.betCount}件)");
+            }
         }
 
         //戻り値は RETURN_VALUE のビットフラグ。SUCCESS が立っているかで成否を判定する

@@ -1,5 +1,7 @@
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZoneId;
 
 import com.sun.jna.Native;
 import com.sun.jna.win32.StdCallLibrary;
@@ -89,9 +91,12 @@ public class Program {
 			}
 		}
 
+		//開催日。DLLは日本時間の前日〜6日後だけを受け付ける
+		LocalDate kaisaibi = LocalDate.now(ZoneId.of("Asia/Tokyo"));
+
 		//買い目取得
 		IpatHelper.ST_BET_DATA betData = new IpatHelper.ST_BET_DATA();
-		returnValue = iPatHelper.GetBetInstance(IpatHelper.Kaisai.KAISAI_TOKYO, 11, 2021, 3, 14, IpatHelper.Houshiki.HOUSHIKI_NORMAL, 
+		returnValue = iPatHelper.GetBetInstance(IpatHelper.Kaisai.KAISAI_TOKYO, 11, kaisaibi.getYear(), kaisaibi.getMonthValue(), kaisaibi.getDayOfMonth(), IpatHelper.Houshiki.HOUSHIKI_NORMAL, 
 				IpatHelper.Shikibetsu.SHIKIBETSU_TRIO, 100, "1-2-3", betData);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) != IpatHelper.ReturnValue.SUCCESS) {
 			System.out.println("買い目取得に失敗しました。");
@@ -104,13 +109,14 @@ public class Program {
 		returnValue = iPatHelper.Bet(betDataList, betDataList.length, 1000);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) != IpatHelper.ReturnValue.SUCCESS) {
 			System.out.println("購入に失敗しました。");
+			PrintBetFailure(iPatHelper, returnValue);
 			iPatHelper.Logout();
 			return;
 		}
 		
 		//買い目取得(Win5)
 		IpatHelper.ST_BET_DATA_WIN5 betDataWin5 = new IpatHelper.ST_BET_DATA_WIN5();
-		returnValue = iPatHelper.GetBetInstanceWin5(100, 2021, 3, 14, "1-2-3-4-5", betDataWin5);
+		returnValue = iPatHelper.GetBetInstanceWin5(100, kaisaibi.getYear(), kaisaibi.getMonthValue(), kaisaibi.getDayOfMonth(), "1-2-3-4-5", betDataWin5);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) != IpatHelper.ReturnValue.SUCCESS) {
 			System.out.println("買い目取得(Win5)に失敗しました。");
 			iPatHelper.Logout();
@@ -121,6 +127,7 @@ public class Program {
 		returnValue = iPatHelper.BetWin5(betDataWin5, 1000);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) != IpatHelper.ReturnValue.SUCCESS) {
 			System.out.println("購入(Win5)に失敗しました。");
+			PrintBetFailure(iPatHelper, returnValue);
 			iPatHelper.Logout();
 			return;
 		}
@@ -130,5 +137,24 @@ public class Program {
 
 		//コールバックを解除する(DLLを明示的にアンロードする場合は必須)
 		iPatHelper.SetLogCallback(null, IpatHelper.LogLevel.LOG_LEVEL_INFO);
+	}
+
+	//購入に失敗したとき、そのまま再実行してよいかを表示する
+	private static void PrintBetFailure(IpatHelper iPatHelper, int returnValue) {
+
+		//直前のAPIの結果。次の通信で初期化されるため、失敗した直後に取得する
+		IpatHelper.ST_LAST_RESULT result = new IpatHelper.ST_LAST_RESULT();
+		iPatHelper.GetLastResult(result);
+		System.out.println("  中央: " + result.chuou.errorCode + " " + result.chuou.errorMessage);
+		System.out.println("  地方: " + result.chihou.errorCode + " " + result.chihou.errorMessage);
+		System.out.println("  海外: " + result.international.errorCode + " " + result.international.errorMessage);
+
+		if((returnValue & IpatHelper.ReturnValue.RESULT_UNKNOWN) != 0) {
+			System.out.println("購入が成立している可能性があります。購入履歴を確認するまで再実行しないでください。");
+		}
+		if((returnValue & IpatHelper.ReturnValue.PARTIALLY_PURCHASED) != 0) {
+			System.out.println("一部は購入済みです。(中央 " + result.chuou.betCount + "件 / 地方 "
+					+ result.chihou.betCount + "件 / 海外 " + result.international.betCount + "件)");
+		}
 	}
 }
