@@ -567,7 +567,26 @@ extern	"C" {
 		/// <para>このフラグが立った場合、呼び出し側はリトライせず時間をおいて再試行してください</para>
 		/// <para>(ID・パスワード誤りや通信障害とは異なり、即座の再試行は必ず失敗します)。</para>
 		/// </summary>
-		FAILED_OUT_OF_SERVICE = 0b01000000
+		FAILED_OUT_OF_SERVICE = 0b01000000,
+
+		/// <summary>
+		/// <para>結果不明(成立している可能性がある)</para>
+		/// <para>購入の確定または入出金の実行を送信したものの、結果を確認できなかった場合に、
+		/// 失敗を表す他のフラグと併せて立ちます。</para>
+		/// <para><b>このフラグが立っているときは、そのまま再実行しないでください</b>
+		/// (二重購入・二重入出金になる可能性があります)。購入履歴と残高を確認し、
+		/// 成立していないことを確かめてから再実行してください。</para>
+		/// </summary>
+		RESULT_UNKNOWN = 0b10000000,
+
+		/// <summary>
+		/// <para>一部だけ購入が完了している</para>
+		/// <para>複数の買い目を渡した購入が途中で失敗し、それまでの分は購入済みの場合に、
+		/// 失敗を表す他のフラグと併せて立ちます。</para>
+		/// <para>購入済みの件数と金額はGetLastResultで取得できます。同じ買い目をそのまま
+		/// 渡し直すと、購入済みの分が二重に購入されます。</para>
+		/// </summary>
+		PARTIALLY_PURCHASED = 0b100000000
 	};
 
 	/// <summary>
@@ -634,7 +653,9 @@ extern	"C" {
 		unsigned char ucDayFlag;
 
 		/// <summary>
-		/// 受付No
+		/// <para>受付No。</para>
+		/// <para>256以上の受付番号はこの項目に収まらないため0になります。
+		/// 正確な番号はGetReceiptNumbersで取得してください。</para>
 		/// </summary>
 		unsigned char ucReceiptNo;
 
@@ -1141,7 +1162,69 @@ extern	"C" {
 	};
 
 	/// <summary>
-	/// I-PATへログインします。
+	/// 直近の処理結果(会場1つ分)
+	/// </summary>
+	struct ST_VENUE_RESULT {
+
+		/// <summary>
+		/// 最後に受信した応答のHTTPステータス。応答を受信していない場合は0。
+		/// </summary>
+		unsigned int unHttpStatus;
+
+		/// <summary>
+		/// <para>購入が確定した件数。</para>
+		/// <para>同じ会場の買い目は渡した順に購入するため、先頭からこの件数までが購入済みです。
+		/// 応援馬券は単勝と複勝の2件、WIN5は組み合わせ1通りを1件として数えます。</para>
+		/// </summary>
+		unsigned int unBetCount;
+
+		/// <summary>
+		/// 購入が確定した金額の合計(円)
+		/// </summary>
+		unsigned int unBetAmount;
+
+		/// <summary>
+		/// I-PATが最後に返したエラーコード。エラーが返っていない場合は空文字。
+		/// </summary>
+		char szErrorCode[16];
+
+		/// <summary>
+		/// I-PATが最後に返したエラーメッセージ(UTF-8)。メッセージが無い場合は空文字。
+		/// </summary>
+		char szErrorMessage[512];
+	};
+
+	/// <summary>
+	/// 直近の処理結果
+	/// </summary>
+	struct ST_LAST_RESULT {
+
+		/// <summary>
+		/// 中央競馬(WIN5を含む)
+		/// </summary>
+		ST_VENUE_RESULT objChuou;
+
+		/// <summary>
+		/// 地方競馬
+		/// </summary>
+		ST_VENUE_RESULT objChihou;
+
+		/// <summary>
+		/// <para>海外競馬の購入。</para>
+		/// <para>海外競馬の購入以外の処理(オッズの取得など)はobjChuouに記録されます。</para>
+		/// </summary>
+		ST_VENUE_RESULT objInternational;
+	};
+
+	/// <summary>
+	/// <para>I-PATへログインします。</para>
+	/// <para>中央競馬と地方競馬の両方へログインし、どちらか一方でも成功すればSUCCESSを返します
+	/// (失敗した会場はFAILED_CHUOU / FAILED_CHIHOUで判別できます)。</para>
+	/// <para>片方の会場だけログインできている状態で、<b>同じ認証情報</b>を指定してもう一度呼ぶと、
+	/// ログインできていない会場だけにログインします。この場合は、その会場へのログインに
+	/// 成功したときだけSUCCESSを返します。失敗しても、ログイン済みの会場はそのまま使えます。</para>
+	/// <para>両方ともログイン済みの場合と、ログイン中に別の認証情報を指定した場合は
+	/// UNSUCCESSを返します。</para>
 	/// </summary>
 	/// <param name="szINetId">I-NET ID</param>
 	/// <param name="szId">ログインID</param>
@@ -1166,7 +1249,9 @@ extern	"C" {
 	/// <para>登録口座から入金します。</para>
 	/// <para>入金指示の完了後、入金額が残高へ加算されたことを確認できるまで待機し、
 	/// 反映を確認できた場合のみ成功を返します。</para>
-	/// <para>SetAutoDepositFlagのusConfirmTimeout(既定10000ms)以内に反映されない場合は失敗を返します。</para>
+	/// <para>SetAutoDepositFlagのusConfirmTimeout(既定10000ms)以内に反映されない場合は失敗を返します。
+	/// このときはRESULT_UNKNOWNも立ちます(後から反映される可能性があるため、
+	/// 残高を確認せずに再実行しないでください)。</para>
 	/// <para><b>PayPay(コード決済アプリ)を登録口座にしている会員は利用できません。</b>
 	/// 通信を行わずUNSUCCESSを返します。PayPayの入金はPayPayアプリ側の決済承認
 	/// (署名付きトークン)を伴い、本DLLはそれに対応していないためです。
@@ -1192,7 +1277,9 @@ extern	"C" {
 	/// <para>登録口座へ全額出金します。</para>
 	/// <para>出金指示の完了後、残高が0になったことを確認できるまで待機し、
 	/// 反映を確認できた場合のみ成功を返します。</para>
-	/// <para>SetAutoDepositFlagのusConfirmTimeout(既定10000ms)以内に反映されない場合は失敗を返します。</para>
+	/// <para>SetAutoDepositFlagのusConfirmTimeout(既定10000ms)以内に反映されない場合は失敗を返します。
+	/// このときはRESULT_UNKNOWNも立ちます(後から反映される可能性があるため、
+	/// 残高を確認せずに再実行しないでください)。</para>
 	/// <para><b>PayPay(コード決済アプリ)を登録口座にしている会員は利用できません。</b>
 	/// 通信を行わずUNSUCCESSを返します。
 	/// <b>出金の電文自体は銀行と同一で、技術的には実行できることを実測で確認しています。</b>
@@ -1239,7 +1326,12 @@ extern	"C" {
 	/// <para>    ├─ST_TICKET_DATA_DETAIL[4]</para>
 	/// <para>    └─ST_TICKET_DATA_DETAIL[5]</para>
 	/// </param>
-	/// <returns></returns>
+	/// <returns>
+	/// <para>一部の馬券だけ詳細を取得できなかった場合は、SUCCESSと併せて
+	/// FAILED_COMMUNICATE_CHUOU / FAILED_COMMUNICATE_CHIHOUが立ちます。</para>
+	/// <para>取得できなかった馬券も件数には含まれ、詳細情報1件の
+	/// ucDecisionFlagがDECISION_FLAG_PARSE_FAILEDになります(金額は0です)。</para>
+	/// </returns>
 	unsigned int IPAT_API GetPurchaseData(
 		ST_PURCHASE_DATA* pobjStatus
 	);
@@ -1258,7 +1350,7 @@ extern	"C" {
 	/// </summary>
 	/// <param name="usPlace">開催場</param>
 	/// <param name="ucRaceNo">レース番号</param>
-	/// <param name="usYear">開催年</param>
+	/// <param name="usYear">開催年。開催日は日本時間で前日から6日後までを指定できます</param>
 	/// <param name="ucMonth">開催月</param>
 	/// <param name="ucDay">開催日</param>
 	/// <param name="ucHoushiki">方式</param>
@@ -1288,6 +1380,10 @@ extern	"C" {
 	/// <para>GetBetInstanceで取得した構造体の配列を指定することで一括で購入することが可能です。</para>
 	/// <para>配列の要素ごとに購入を行いますが、間隔が短い場合購入に失敗する可能性があります。</para>
 	/// <para>ネットワーク環境によって間隔は異なりますが、usWaitMillisecondsに任意の数値を指定することで調整が可能です。</para>
+	/// <para>買い目の誤りや1回の送信あたりの上限金額の超過は、購入を始める前にすべて検査します。</para>
+	/// <para>失敗した場合は次の2つのフラグを必ず確認してください。</para>
+	/// <para>RESULT_UNKNOWN: 購入(または自動入金)が成立している可能性があります。</para>
+	/// <para>PARTIALLY_PURCHASED: 一部の買い目は購入済みです。</para>
 	/// </summary>
 	/// <param name="pobjBetData">馬券購入情報(配列)</param>
 	/// <param name="usBetCount">配列数</param>
@@ -1303,10 +1399,10 @@ extern	"C" {
 	/// 馬券購入情報(WIN5)を取得します。
 	/// </summary>
 	/// <param name="unKingaku">購入金額(100円以上MAX_TOTAL_AMOUNT_PER_SEND以下、100円単位)</param>
-	/// <param name="usYear">開催年</param>
+	/// <param name="usYear">開催年。開催日は日本時間で前日から6日後までを指定できます</param>
 	/// <param name="ucMonth">開催月</param>
 	/// <param name="ucDay">開催日</param>
-	/// <param name="szKaime">買い目(5レース分。馬番は1〜18)</param>
+	/// <param name="szKaime">買い目(ちょうど5レース分。馬番は1〜18)</param>
 	/// <param name="pobjBetData">馬券購入情報(WIN5)</param>
 	/// <returns></returns>
 	unsigned int IPAT_API GetBetInstanceWin5(
@@ -1353,7 +1449,7 @@ extern	"C" {
 	/// </param>
 	/// <param name="usBetCount">生成させる点数(1〜50)</param>
 	/// <param name="unKingaku">1点あたりの購入金額(円。100円単位)</param>
-	/// <param name="usYear">開催年</param>
+	/// <param name="usYear">開催年。開催日は日本時間で前日から6日後までを指定できます</param>
 	/// <param name="ucMonth">開催月</param>
 	/// <param name="ucDay">開催日</param>
 	unsigned int IPAT_API BetWin5Auto(
@@ -1496,6 +1592,50 @@ extern	"C" {
 		ST_KAISAI_DATA* pobjKaisai
 	);
 
+	/// <summary>
+	/// <para>残高・残り購入可能件数・当日と累計の購入額と払戻額だけを取得します。</para>
+	/// <para>GetPurchaseDataと違い馬券の明細を取得しないため、購入件数に関わらず短時間で終わります。
+	/// 残高だけを知りたい場合はこちらを使用してください。</para>
+	/// <para>unTicketCountは0、pobjTicketDataはnullptrになります
+	/// (ReleasePurchaseDataは不要ですが、呼んでも問題ありません)。</para>
+	/// </summary>
+	/// <param name="pobjStatus">残高などの格納先</param>
+	/// <returns></returns>
+	unsigned int IPAT_API GetPurchaseSummary(
+		ST_PURCHASE_DATA* pobjStatus
+	);
+
+	/// <summary>
+	/// <para>直前のGetPurchaseDataの受付番号を取得します。通信は行いません。</para>
+	/// <para>ST_TICKET_DATA::ucReceiptNoに収まらない256以上の受付番号も取得できます。</para>
+	/// <para>配列の並びはpobjTicketDataと同じです(i番目がpobjTicketData[i]の受付番号)。
+	/// GetPurchaseDataをまだ呼んでいない場合と、失敗した場合は0件になります。</para>
+	/// </summary>
+	/// <param name="punReceiptNo">
+	/// 受付番号の格納先(unCapacity個の配列)。nullptrを指定すると件数だけを返します。
+	/// </param>
+	/// <param name="unCapacity">
+	/// 配列の要素数。件数より少ない場合は何も格納せずUNSUCCESSを返します
+	/// (punCountには必要な件数が入ります)。
+	/// </param>
+	/// <param name="punCount">件数の格納先</param>
+	/// <returns></returns>
+	unsigned int IPAT_API GetReceiptNumbers(
+		unsigned int* punReceiptNo,
+		const unsigned int unCapacity,
+		unsigned int* punCount
+	);
+
+	/// <summary>
+	/// <para>直前に呼び出したAPIの詳しい結果を取得します。通信は行いません。</para>
+	/// <para>I-PATが返したエラーコードとメッセージ、購入が確定した件数と金額を確認できます。</para>
+	/// <para>通信を伴うAPIを呼び出すたびに初期化されるため、失敗した直後に呼び出してください。</para>
+	/// </summary>
+	/// <param name="pobjResult">結果の格納先</param>
+	/// <returns></returns>
+	unsigned int IPAT_API GetLastResult(
+		ST_LAST_RESULT* pobjResult
+	);
 
 
 #ifdef __cplusplus
@@ -1661,6 +1801,20 @@ static_assert(sizeof(ST_KAISAI_DATA)  == (sizeof(void*) == 8 ? 16 : 8), "ST_KAIS
 static_assert(alignof(ST_KAISAI_DATA) == (sizeof(void*) == 8 ? 8 : 4), "ST_KAISAI_DATA のアラインメントが DLL と一致しません");
 static_assert(offsetof(ST_KAISAI_DATA, unKaisaiCount) == 0, "ST_KAISAI_DATA::unKaisaiCount の位置が DLL と一致しません");
 static_assert(offsetof(ST_KAISAI_DATA, pobjKaisai) == (sizeof(void*) == 8 ? 8 : 4), "ST_KAISAI_DATA::pobjKaisai の位置が DLL と一致しません");
+
+static_assert(sizeof(ST_VENUE_RESULT)  == 540, "ST_VENUE_RESULT のサイズが DLL と一致しません");
+static_assert(alignof(ST_VENUE_RESULT) == 4, "ST_VENUE_RESULT のアラインメントが DLL と一致しません");
+static_assert(offsetof(ST_VENUE_RESULT, unHttpStatus) == 0, "ST_VENUE_RESULT::unHttpStatus の位置が DLL と一致しません");
+static_assert(offsetof(ST_VENUE_RESULT, unBetCount) == 4, "ST_VENUE_RESULT::unBetCount の位置が DLL と一致しません");
+static_assert(offsetof(ST_VENUE_RESULT, unBetAmount) == 8, "ST_VENUE_RESULT::unBetAmount の位置が DLL と一致しません");
+static_assert(offsetof(ST_VENUE_RESULT, szErrorCode) == 12, "ST_VENUE_RESULT::szErrorCode の位置が DLL と一致しません");
+static_assert(offsetof(ST_VENUE_RESULT, szErrorMessage) == 28, "ST_VENUE_RESULT::szErrorMessage の位置が DLL と一致しません");
+
+static_assert(sizeof(ST_LAST_RESULT)  == 1620, "ST_LAST_RESULT のサイズが DLL と一致しません");
+static_assert(alignof(ST_LAST_RESULT) == 4, "ST_LAST_RESULT のアラインメントが DLL と一致しません");
+static_assert(offsetof(ST_LAST_RESULT, objChuou) == 0, "ST_LAST_RESULT::objChuou の位置が DLL と一致しません");
+static_assert(offsetof(ST_LAST_RESULT, objChihou) == 540, "ST_LAST_RESULT::objChihou の位置が DLL と一致しません");
+static_assert(offsetof(ST_LAST_RESULT, objInternational) == 1080, "ST_LAST_RESULT::objInternational の位置が DLL と一致しません");
 #endif
 
 #endif
