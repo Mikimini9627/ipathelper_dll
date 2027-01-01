@@ -9,7 +9,7 @@
     ".NETCoreApp,Version=v10.0/win-x64": {
       "IpatHelper-TestApp/3.0.0.0": {
         "dependencies": {
-          "IpatHelperNet": "1.1.37",
+          "IpatHelperNet": "1.1.39",
           "runtimepack.Microsoft.NETCore.App.Runtime.win-x64": "10.0.16",
           "runtimepack.Microsoft.WindowsDesktop.App.Runtime.win-x64": "10.0.16"
         },
@@ -868,17 +868,17 @@
           }
         }
       },
-      "IpatHelperNet/1.1.37": {
+      "IpatHelperNet/1.1.39": {
         "runtime": {
           "lib/net10.0/IpatHelperNet.dll": {
-            "assemblyVersion": "1.1.37.0",
-            "fileVersion": "1.1.37.0",
+            "assemblyVersion": "1.1.39.0",
+            "fileVersion": "1.1.39.0",
             "localPath": "IpatHelperNet.dll"
           }
         },
         "native": {
           "runtimes/win-x64/native/IpatHelper.dll": {
-            "fileVersion": "3.0.0.28",
+            "fileVersion": "3.0.0.31",
             "localPath": "IpatHelper.dll"
           }
         }
@@ -901,12 +901,12 @@
       "serviceable": false,
       "sha512": ""
     },
-    "IpatHelperNet/1.1.37": {
+    "IpatHelperNet/1.1.39": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-ZDY71WPPLMGOrkCZggEX2SEc5tj3492WjJ3xVjmS5lc4MykDSL7YVgMfrQN7CJLAleTO8dbMB/uS3xkMYNbO9w==",
-      "path": "ipathelpernet/1.1.37",
-      "hashPath": "ipathelpernet.1.1.37.nupkg.sha512"
+      "sha512": "sha512-/e1mZyVtqn0gAs5P0TfMtEeTHCsabJ7fVJslijsjFkL9kXUf6KiykMNRfpjwaRAPyqkuCAFk93ZXJV/4Z1Lw+g==",
+      "path": "ipathelpernet/1.1.39",
+      "hashPath": "ipathelpernet.1.1.39.nupkg.sha512"
     }
   },
   "runtimes": {
