@@ -47,10 +47,9 @@ public class IpatHelper {
 		public void SetLogCallback(LogCallback callback, int minLevel);
 	}
 
-	// DLL内部のログを受け取るコールバック。
-	// 入出金はサーバがエラーコードを返さないため、失敗の原因を知る唯一の手段になる。
-	// 注意: コールバックはDLL内部ロックを保持したまま呼ばれるため、
-	// この中から本クラスのAPIを呼び返さないこと(デッドロックする)。
+	// IpatHelper のログを受け取るコールバック。
+	// 入出金ではエラーコードを取得できないため、失敗の原因を知る唯一の手段になる。
+	// 注意: この中から本クラスのAPIを呼び返さないこと(デッドロックする)。
 	// またログイン中は中央・地方の2スレッドから同時に呼ばれる。
 	public interface LogCallback extends com.sun.jna.Callback {
 		void invoke(int level, Pointer message);
@@ -219,8 +218,8 @@ public class IpatHelper {
 
 	//WIN5の購入方式(BetWin5Auto)
 	public class Win5AutoMode{
-		public static final int WIN5_AUTO_SELECT = 2;   // セレクト: 軸馬を指定し、残りはサーバが選ぶ
-		public static final int WIN5_AUTO_RANDOM = 3;   // ランダム: すべてサーバが選ぶ
+		public static final int WIN5_AUTO_SELECT = 2;   // セレクト: 軸馬を指定し、残りは I-PAT が選ぶ
+		public static final int WIN5_AUTO_RANDOM = 3;   // ランダム: すべて I-PAT が選ぶ
 	}
 
 	// 馬券情報(詳細)
@@ -392,7 +391,7 @@ public class IpatHelper {
 	// 会場ごとの処理結果
 	public static class ST_VENUE_RESULT {
 
-		public int httpStatus = 0;         // 最後に受信した応答のHTTPステータス(受信していなければ0)
+		public int httpStatus = 0;         // 最後に受信したHTTPステータス(受信していなければ0)
 		public int betCount = 0;           // 購入が確定した件数(渡した順に先頭からこの件数までが購入済み)
 		public int betAmount = 0;          // 購入が確定した金額の合計(円)
 		public String errorCode = "";      // I-PATのエラーコード(無ければ空文字)
@@ -883,67 +882,59 @@ public class IpatHelper {
 	public int GetPurchaseData(ST_PURCHASE_DATA purchaseData) {
 
 		ST_PURCHASE_DATA_INTERNAL tempPurchase = new ST_PURCHASE_DATA_INTERNAL();
-		tempPurchase.remainBetCount = 0;
-		tempPurchase.balance = 0;
-		tempPurchase.dayPurchase = 0;
-		tempPurchase.dayHaraimodosi = 0;
-		tempPurchase.totalPurchase = 0;
-		tempPurchase.totalHaraimodosi = 0;
-		tempPurchase.ticketCount = 0;
-		tempPurchase.ticketData = null;
-		
+
 		int returnValue = m_iPatHelperInvoker.GetPurchaseData(tempPurchase);
-		if ((returnValue & 1) != 1) {
-			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
-			return returnValue;
-		}
-
-		purchaseData.remainBetCount = tempPurchase.remainBetCount;
-		purchaseData.balance = tempPurchase.balance;
-		purchaseData.dayPurchase = tempPurchase.dayPurchase;
-		purchaseData.dayHaraimodosi = tempPurchase.dayHaraimodosi;
-		purchaseData.totalPurchase = tempPurchase.totalPurchase;
-		purchaseData.totalHaraimodosi = tempPurchase.totalHaraimodosi;
-		purchaseData.ticketCount = tempPurchase.ticketCount;
-		purchaseData.ticketData = new ST_TICKET_DATA[tempPurchase.ticketCount];
-		
-		if(tempPurchase.ticketCount <= 0) {
-			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
-			return returnValue;
-		}
-		
-		// ポインターから馬券情報リストを取得する
-		ST_TICKET_DATA_LIST_INTERNAL ticketDataList = new ST_TICKET_DATA_LIST_INTERNAL(tempPurchase.ticketData, tempPurchase.ticketCount);
-
-		for (int i = 0; i < tempPurchase.ticketCount; i++){
-
-			purchaseData.ticketData[i] = new ST_TICKET_DATA();
-			purchaseData.ticketData[i].dayFlag = ticketDataList.ticketList[i].dayFlag;
-			purchaseData.ticketData[i].receiptNo = ticketDataList.ticketList[i].receiptNo;
-			purchaseData.ticketData[i].hour = ticketDataList.ticketList[i].hour;
-			purchaseData.ticketData[i].minute = ticketDataList.ticketList[i].minute;
-			purchaseData.ticketData[i].kingaku = ticketDataList.ticketList[i].kingaku;
-			purchaseData.ticketData[i].payout = ticketDataList.ticketList[i].payout;
-			purchaseData.ticketData[i].detailCount = ticketDataList.ticketList[i].detailCount;
-			purchaseData.ticketData[i].detailData = new ST_TICKET_DATA_DETAIL[ticketDataList.ticketList[i].detailCount];
-
-			if(ticketDataList.ticketList[i].detailCount <= 0) {
-			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
+		try {
+			if ((returnValue & ReturnValue.SUCCESS) == 0) {
 				return returnValue;
 			}
-			
-			// ポインターから馬券情報リストを取得する
-			ST_TICKET_DATA_DETAIL_LIST_INTERNAL detailDataList = new ST_TICKET_DATA_DETAIL_LIST_INTERNAL(ticketDataList.ticketList[i].detailData, ticketDataList.ticketList[i].detailCount);
 
-			for (int j = 0; j < ticketDataList.ticketList[i].detailCount; j++){
-				purchaseData.ticketData[i].detailData[j] = detailDataList.detailDataList[j];
+			boolean hasTicket = tempPurchase.ticketCount > 0 && tempPurchase.ticketData != null;
+			int ticketCount = hasTicket ? tempPurchase.ticketCount : 0;
+
+			purchaseData.remainBetCount = tempPurchase.remainBetCount;
+			purchaseData.balance = tempPurchase.balance;
+			purchaseData.dayPurchase = tempPurchase.dayPurchase;
+			purchaseData.dayHaraimodosi = tempPurchase.dayHaraimodosi;
+			purchaseData.totalPurchase = tempPurchase.totalPurchase;
+			purchaseData.totalHaraimodosi = tempPurchase.totalHaraimodosi;
+			purchaseData.ticketCount = ticketCount;
+			purchaseData.ticketData = new ST_TICKET_DATA[ticketCount];
+
+			if (!hasTicket) {
+				return returnValue;
 			}
+
+			ST_TICKET_DATA_LIST_INTERNAL ticketDataList = new ST_TICKET_DATA_LIST_INTERNAL(tempPurchase.ticketData, ticketCount);
+
+			for (int i = 0; i < ticketCount; i++) {
+				ST_TICKET_DATA_INTERNAL source = ticketDataList.ticketList[i];
+
+				// 明細を持たない受付は空の配列にして、次の受付へ進む
+				boolean hasDetail = source.detailCount > 0 && source.detailData != null;
+				int detailCount = hasDetail ? source.detailCount : 0;
+
+				ST_TICKET_DATA ticket = new ST_TICKET_DATA();
+				ticket.dayFlag = source.dayFlag;
+				ticket.receiptNo = source.receiptNo;
+				ticket.hour = source.hour;
+				ticket.minute = source.minute;
+				ticket.kingaku = source.kingaku;
+				ticket.payout = source.payout;
+				ticket.detailCount = detailCount;
+				ticket.detailData = new ST_TICKET_DATA_DETAIL[detailCount];
+				purchaseData.ticketData[i] = ticket;
+
+				if (hasDetail) {
+					ST_TICKET_DATA_DETAIL_LIST_INTERNAL detailDataList = new ST_TICKET_DATA_DETAIL_LIST_INTERNAL(source.detailData, detailCount);
+					System.arraycopy(detailDataList.detailDataList, 0, ticket.detailData, 0, detailCount);
+				}
+			}
+
+			return returnValue;
+		} finally {
+			m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
 		}
-
-		// データの複製が終わったら、取得と同時にネイティブ側のメモリを解放する
-		m_iPatHelperInvoker.ReleasePurchaseData(tempPurchase);
-
-		return returnValue;
 	}
 
 	//残高・購入可能件数・当日/累計の金額だけを取得する(馬券の明細を取得しないため短時間で終わる)
@@ -1051,29 +1042,28 @@ public class IpatHelper {
 		ST_ODDS_DATA_INTERNAL tempOdds = new ST_ODDS_DATA_INTERNAL();
 
 		int returnValue = m_iPatHelperInvoker.GetOdds((short)place, (byte)raceNo, (byte)shikibetsu, tempOdds);
+		try {
+			oddsData.place = tempOdds.place;
+			oddsData.raceNo = tempOdds.raceNo;
+			oddsData.oddsTime = ByteArrayToString(tempOdds.oddsTime);
+			oddsData.detailCount = tempOdds.detailCount;
+			oddsData.oddsDetail = new ST_ODDS_DETAIL[Math.max(tempOdds.detailCount, 0)];
 
-		oddsData.place = tempOdds.place;
-		oddsData.raceNo = tempOdds.raceNo;
-		oddsData.oddsTime = ByteArrayToString(tempOdds.oddsTime);
-		oddsData.detailCount = tempOdds.detailCount;
-		oddsData.oddsDetail = new ST_ODDS_DETAIL[Math.max(tempOdds.detailCount, 0)];
+			// 取得失敗・明細なし
+			if ((returnValue & 1) != 1 || tempOdds.detailCount <= 0 || tempOdds.detailData == null) {
+				return returnValue;
+			}
 
-		// 取得失敗・明細なしはここで解放して戻る
-		if ((returnValue & 1) != 1 || tempOdds.detailCount <= 0 || tempOdds.detailData == null) {
-			m_iPatHelperInvoker.ReleaseOddsData(tempOdds);
+			// ポインターからオッズ明細リストを取得する
+			ST_ODDS_DETAIL_LIST_INTERNAL detailList = new ST_ODDS_DETAIL_LIST_INTERNAL(tempOdds.detailData, tempOdds.detailCount);
+			for (int i = 0; i < tempOdds.detailCount; i++) {
+				oddsData.oddsDetail[i] = detailList.detailList[i];
+			}
+
 			return returnValue;
+		} finally {
+			m_iPatHelperInvoker.ReleaseOddsData(tempOdds);
 		}
-
-		// ポインターからオッズ明細リストを取得する
-		ST_ODDS_DETAIL_LIST_INTERNAL detailList = new ST_ODDS_DETAIL_LIST_INTERNAL(tempOdds.detailData, tempOdds.detailCount);
-		for (int i = 0; i < tempOdds.detailCount; i++) {
-			oddsData.oddsDetail[i] = detailList.detailList[i];
-		}
-
-		// 取得と同時にネイティブ側のメモリを解放する
-		m_iPatHelperInvoker.ReleaseOddsData(tempOdds);
-
-		return returnValue;
 	}
 
 	//出馬表取得(中央競馬・地方競馬・海外競馬に対応)
@@ -1082,38 +1072,37 @@ public class IpatHelper {
 		ST_RACECARD_DATA_INTERNAL tempRaceCard = new ST_RACECARD_DATA_INTERNAL();
 
 		int returnValue = m_iPatHelperInvoker.GetRaceCard((short)place, (byte)raceNo, tempRaceCard);
+		try {
+			raceCard.place = tempRaceCard.place;
+			raceCard.raceNo = tempRaceCard.raceNo;
+			raceCard.oddsTime = ByteArrayToString(tempRaceCard.oddsTime);
+			raceCard.entryCount = tempRaceCard.entryCount;
+			raceCard.entries = new ST_ENTRY_DETAIL[Math.max(tempRaceCard.entryCount, 0)];
+			// レース名はUTF-8のため専用ヘルパーで変換する(oddsTimeはascii)
+			raceCard.raceName = Utf8ToString(tempRaceCard.raceName);
+			// 発売締切時刻("HH:MM")と発売状態。海外開催でも取得できる
+			raceCard.deadline = ByteArrayToString(tempRaceCard.deadline);
+			raceCard.raceStatus = tempRaceCard.raceStatus;
 
-		raceCard.place = tempRaceCard.place;
-		raceCard.raceNo = tempRaceCard.raceNo;
-		raceCard.oddsTime = ByteArrayToString(tempRaceCard.oddsTime);
-		raceCard.entryCount = tempRaceCard.entryCount;
-		raceCard.entries = new ST_ENTRY_DETAIL[Math.max(tempRaceCard.entryCount, 0)];
-		// レース名はUTF-8のため専用ヘルパーで変換する(oddsTimeはascii)
-		raceCard.raceName = Utf8ToString(tempRaceCard.raceName);
-		// 発売締切時刻("HH:MM")と発売状態。海外開催でも取得できる
-		raceCard.deadline = ByteArrayToString(tempRaceCard.deadline);
-		raceCard.raceStatus = tempRaceCard.raceStatus;
+			// 取得失敗・明細なし
+			if ((returnValue & 1) != 1 || tempRaceCard.entryCount <= 0 || tempRaceCard.entryData == null) {
+				return returnValue;
+			}
 
-		// 取得失敗・明細なしはここで解放して戻る
-		if ((returnValue & 1) != 1 || tempRaceCard.entryCount <= 0 || tempRaceCard.entryData == null) {
-			m_iPatHelperInvoker.ReleaseRaceCardData(tempRaceCard);
+			// ポインターから出走馬明細リストを取得する
+			ST_ENTRY_DETAIL_LIST_INTERNAL entryList = new ST_ENTRY_DETAIL_LIST_INTERNAL(tempRaceCard.entryData, tempRaceCard.entryCount);
+			for (int i = 0; i < tempRaceCard.entryCount; i++) {
+				raceCard.entries[i] = entryList.entryList[i];
+			}
+
 			return returnValue;
+		} finally {
+			m_iPatHelperInvoker.ReleaseRaceCardData(tempRaceCard);
 		}
-
-		// ポインターから出走馬明細リストを取得する
-		ST_ENTRY_DETAIL_LIST_INTERNAL entryList = new ST_ENTRY_DETAIL_LIST_INTERNAL(tempRaceCard.entryData, tempRaceCard.entryCount);
-		for (int i = 0; i < tempRaceCard.entryCount; i++) {
-			raceCard.entries[i] = entryList.entryList[i];
-		}
-
-		// 取得と同時にネイティブ側のメモリを解放する
-		m_iPatHelperInvoker.ReleaseRaceCardData(tempRaceCard);
-
-		return returnValue;
 	}
 
 	//WIN5をセレクト/ランダムで購入する(中央競馬のみ)
-	//買い目はサーバが生成してそのまま購入されるため、内容を事前に確認することはできない
+	//買い目は I-PAT が生成してそのまま購入されるため、内容を事前に確認することはできない
 	public int BetWin5Auto(int mode, String axisUmaban, int betCount, int kingaku,
 			int year, int month, int day) {
 
@@ -1122,54 +1111,53 @@ public class IpatHelper {
 	}
 
 	//ログコールバックの登録(nullで解除)
-	//解除の直後も実行中の呼び出しが短時間残る可能性があるため、
-	//コールバックの寿命は Logout 完了後まで保持すること
+	//解除から戻った時点で、実行中の呼び出しは無い
 	public void SetLogCallback(LogCallback callback, int minLevel) {
 
-		m_logCallback = callback;
 		m_iPatHelperInvoker.SetLogCallback(callback, minLevel);
+		// GCで破棄されないよう参照を保持する(前のコールバックは登録の切り替え後に手放す)
+		m_logCallback = callback;
 	}
 
 	//お知らせ取得
-	//ログイン済みのセッションが必要(中央優先、失敗時は地方へフォールバック)。
+	//ログイン済みのセッションが必要。
 	//お知らせが無い場合は message が空文字・itemCount が 0 で成功を返す。
 	public int GetNotice(ST_NOTICE_DATA notice) {
 
 		ST_NOTICE_DATA_INTERNAL tempNotice = new ST_NOTICE_DATA_INTERNAL();
 
 		int returnValue = m_iPatHelperInvoker.GetNotice(tempNotice);
+		try {
+			notice.message = Utf8ToString(tempNotice.message);
+			notice.noticeNo = Utf8ToString(tempNotice.noticeNo);
+			notice.noticeType = Utf8ToString(tempNotice.noticeType);
+			notice.itemCount = tempNotice.itemCount;
+			notice.items = new ST_NOTICE_ITEM[Math.max(tempNotice.itemCount, 0)];
 
-		notice.message = Utf8ToString(tempNotice.message);
-		notice.noticeNo = Utf8ToString(tempNotice.noticeNo);
-		notice.noticeType = Utf8ToString(tempNotice.noticeType);
-		notice.itemCount = tempNotice.itemCount;
-		notice.items = new ST_NOTICE_ITEM[Math.max(tempNotice.itemCount, 0)];
+			// 取得失敗・一覧なし
+			if ((returnValue & ReturnValue.SUCCESS) != ReturnValue.SUCCESS
+					|| tempNotice.itemCount <= 0 || tempNotice.itemData == null) {
+				return returnValue;
+			}
 
-		// 取得失敗・一覧なしはここで解放して戻る
-		if ((returnValue & ReturnValue.SUCCESS) != ReturnValue.SUCCESS
-				|| tempNotice.itemCount <= 0 || tempNotice.itemData == null) {
-			m_iPatHelperInvoker.ReleaseNoticeData(tempNotice);
+			// ポインターからお知らせ一覧を取得する
+			ST_NOTICE_ITEM_LIST_INTERNAL itemList = new ST_NOTICE_ITEM_LIST_INTERNAL(tempNotice.itemData, tempNotice.itemCount);
+			for (int i = 0; i < tempNotice.itemCount; i++) {
+				ST_NOTICE_ITEM_INTERNAL rawItem = itemList.itemList[i];
+
+				ST_NOTICE_ITEM item = new ST_NOTICE_ITEM();
+				item.title = Utf8ToString(rawItem.title);
+				item.date = Utf8ToString(rawItem.date);
+				item.url = Utf8ToString(rawItem.url);
+				item.icon = Utf8ToString(rawItem.icon);
+				item.color = Utf8ToString(rawItem.color);
+				notice.items[i] = item;
+			}
+
 			return returnValue;
+		} finally {
+			m_iPatHelperInvoker.ReleaseNoticeData(tempNotice);
 		}
-
-		// ポインターからお知らせ一覧を取得する
-		ST_NOTICE_ITEM_LIST_INTERNAL itemList = new ST_NOTICE_ITEM_LIST_INTERNAL(tempNotice.itemData, tempNotice.itemCount);
-		for (int i = 0; i < tempNotice.itemCount; i++) {
-			ST_NOTICE_ITEM_INTERNAL rawItem = itemList.itemList[i];
-
-			ST_NOTICE_ITEM item = new ST_NOTICE_ITEM();
-			item.title = Utf8ToString(rawItem.title);
-			item.date = Utf8ToString(rawItem.date);
-			item.url = Utf8ToString(rawItem.url);
-			item.icon = Utf8ToString(rawItem.icon);
-			item.color = Utf8ToString(rawItem.color);
-			notice.items[i] = item;
-		}
-
-		// 取得と同時にネイティブ側のメモリを解放する
-		m_iPatHelperInvoker.ReleaseNoticeData(tempNotice);
-
-		return returnValue;
 	}
 
 	//オッズ更新時刻(byte[8]、終端まで)を文字列へ変換する

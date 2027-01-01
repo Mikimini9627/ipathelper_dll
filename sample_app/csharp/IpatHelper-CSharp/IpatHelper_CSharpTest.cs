@@ -16,7 +16,7 @@ namespace IpatHelper_DotNetSampleApl
                 return;
             }
 
-            //お知らせ取得。解放はラッパー内部で実施される
+            //お知らせ取得
             returnValue = IpatHelper.GetNotice(out IpatHelper.ST_NOTICE_DATA notice);
             if (IsSuccess(returnValue))
             {
@@ -30,7 +30,7 @@ namespace IpatHelper_DotNetSampleApl
                 }
             }
 
-            //オッズ取得(馬連・中央競馬/地方競馬/海外競馬に対応)。解放はラッパー内部で実施される
+            //オッズ取得(馬連・中央競馬/地方競馬/海外競馬に対応)
             returnValue = IpatHelper.GetOdds(IpatHelper.Kaisai.TOKYO, 11, IpatHelper.Shikibetsu.QUINELLA, out IpatHelper.ST_ODDS_DATA oddsData);
             if (IsSuccess(returnValue))
             {
@@ -42,7 +42,7 @@ namespace IpatHelper_DotNetSampleApl
                 }
             }
 
-            //出馬表取得(中央競馬/地方競馬/海外競馬に対応)。解放はラッパー内部で実施される
+            //出馬表取得(中央競馬/地方競馬/海外競馬に対応)
             returnValue = IpatHelper.GetRaceCard(IpatHelper.Kaisai.TOKYO, 11, out IpatHelper.ST_RACECARD_DATA raceCard);
             if (IsSuccess(returnValue))
             {

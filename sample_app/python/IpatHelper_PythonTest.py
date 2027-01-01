@@ -46,7 +46,7 @@ def main():
                 print("ログインに失敗しました。")
             return
 
-        # お知らせ取得。解放はラッパー内部で実施される
+        # お知らせ取得
         notice = ST_NOTICE_DATA()
         returnValue = get_notice(notice)
         if (returnValue & SUCCESS) == SUCCESS:
@@ -55,7 +55,7 @@ def main():
             for item in notice.ItemData:
                 print("  " + item.Date + " " + item.Title + " " + item.Url)
 
-        # オッズ取得(馬連・中央競馬/地方競馬/海外競馬に対応)。解放はラッパー内部で実施される
+        # オッズ取得(馬連・中央競馬/地方競馬/海外競馬に対応)
         oddsData = ST_ODDS_DATA()
         returnValue = get_odds(KAISAI_TOKYO, 11, SHIKIBETSU_QUINELLA, oddsData)
         if (returnValue & SUCCESS) == SUCCESS:
@@ -64,7 +64,7 @@ def main():
                 oddsText = "{:.1f}".format(detail.Odds / 10.0) if detail.Status == 0 else ("status=" + str(detail.Status))
                 print("  " + str(detail.Horse1) + "-" + str(detail.Horse2) + " : " + oddsText)
 
-        # 出馬表取得(中央競馬/地方競馬/海外競馬に対応)。解放はラッパー内部で実施される
+        # 出馬表取得(中央競馬/地方競馬/海外競馬に対応)
         raceCard = ST_RACECARD_DATA()
         returnValue = get_race_card(KAISAI_TOKYO, 11, raceCard)
         if (returnValue & SUCCESS) == SUCCESS:
