@@ -122,10 +122,10 @@ DEFAULT_RETRY_COUNT = 10
 DEFAULT_WAIT_TIME = 1000
 DEFAULT_CONFIRM_TIMEOUT = 10000
 
-WIN5_AUTO_SELECT = 2    # WIN5 セレクト: 軸馬を指定し、残りはサーバが選ぶ
-WIN5_AUTO_RANDOM = 3    # WIN5 ランダム: すべてサーバが選ぶ
+WIN5_AUTO_SELECT = 2    # WIN5 セレクト: 軸馬を指定し、残りは I-PAT が選ぶ
+WIN5_AUTO_RANDOM = 3    # WIN5 ランダム: すべて I-PAT が選ぶ
 
-LOG_LEVEL_TRACE = 0     # 詳細トレース。入出金失敗時の応答本文の抜粋はこのレベルのみ
+LOG_LEVEL_TRACE = 0     # 詳細トレース。入出金に失敗したときの画面の抜粋はこのレベルのみ
 LOG_LEVEL_INFO = 1      # 情報(既定)
 LOG_LEVEL_WARN = 2      # 警告
 LOG_LEVEL_ERROR = 3     # エラー。失敗した段階・画面ID・タイトルはこのレベル
@@ -371,26 +371,25 @@ def uninit():
 
 def set_log_callback(handler, minLevel : int = LOG_LEVEL_INFO) -> None:
     '''
-        DLL内部のログを受け取るハンドラを登録する(Noneで解除)
+        IpatHelper のログを受け取るハンドラを登録する(Noneで解除)
 
         handler は handler(level: int, message: str) の形で呼ばれる。
-        入出金はサーバがエラーコードを返さないため、失敗の原因を知るには
+        入出金ではエラーコードを取得できないため、失敗の原因を知るには
         このログが唯一の手掛かりになる。失敗した段階・画面ID・タイトルは
-        LOG_LEVEL_ERROR で通知されるが、サーバ側の拒否理由が載る応答本文の抜粋は
+        LOG_LEVEL_ERROR で通知されるが、I-PAT が表示した拒否理由を含む画面の抜粋は
         LOG_LEVEL_TRACE を指定したときのみ通知される(口座番号や残高を含み得る)。
 
-        注意: ハンドラはDLL内部ロックを保持したまま呼ばれるため、
-        ハンドラ内から本モジュールのAPIを呼び返さないこと(デッドロックする)。
+        注意: ハンドラ内から本モジュールのAPIを呼び返さないこと(デッドロックする)。
         またログイン中は中央・地方の2スレッドから同時に呼ばれる。
     '''
 
-    global lib, _logCallbackRef, _logHandler
+    global _logCallbackRef, _logHandler
 
     _logHandler = handler
 
     if handler is None:
-        # 解除時はDLL側が排他ロックを取るため、戻った時点で実行中の呼び出しは無い
-        lib.SetLogCallback(None, minLevel)
+        # 解除から戻った時点で、実行中の呼び出しは無い
+        lib.SetLogCallback(LOG_CALLBACK(), minLevel)    # 引数なしは NULL (None は渡せない)
         _logCallbackRef = None
         return
 
@@ -400,10 +399,12 @@ def set_log_callback(handler, minLevel : int = LOG_LEVEL_INFO) -> None:
             text = message.decode('utf-8', 'replace') if message else ''
             _logHandler(level, text)
         except Exception:
-            pass    # ハンドラ側の例外をネイティブへ伝播させない
+            pass    # ハンドラの例外は無視する
 
-    _logCallbackRef = LOG_CALLBACK(_onLog)
-    lib.SetLogCallback(_logCallbackRef, minLevel)
+    callback = LOG_CALLBACK(_onLog)
+    lib.SetLogCallback(callback, minLevel)
+    # 前のコールバックは、登録が切り替わるまで破棄させない
+    _logCallbackRef = callback
 
 def login(iNetId : str, id : str, password : str, pars : str) -> int:
     '''
@@ -441,6 +442,17 @@ def withdraw(retryCount : int = DEFAULT_RETRY_COUNT) -> int:
 
     return lib.Withdraw(retryCount)
 
+def _read_array(elementType, pointer, count : int) -> list:
+    '''
+        DLL が返した配列を、解放後も使えるリストへ複製する
+    '''
+    if not pointer or count <= 0:
+        return []
+
+    size = sizeof(elementType)
+    data = string_at(pointer, size * count)
+    return [elementType.from_buffer_copy(data, i * size) for i in range(count)]
+
 def get_purchase_data(purchaseData : ST_PURCHASE_DATA) -> int:
     '''
         購入状況取得処理実行
@@ -448,76 +460,41 @@ def get_purchase_data(purchaseData : ST_PURCHASE_DATA) -> int:
 
     global lib
 
-    # 内部的な構造体のインスタンスを生成する
     tempPurchaseData = ST_PURCHASE_DATA_INTERNAL()
 
-    # 購入状況を取得する
     returnValue = lib.GetPurchaseData(byref(tempPurchaseData))
-    if (returnValue & 1) != 1:
-        return returnValue
-    
-    # 返却用のデータに値を設定
-    purchaseData.TicketCount = tempPurchaseData.TicketCount
-    purchaseData.AvailableBetCount = tempPurchaseData.AvailableBetCount
-    purchaseData.Balance = tempPurchaseData.Balance
-    purchaseData.DayPurchase = tempPurchaseData.DayPurchase
-    purchaseData.DayHaraimodosi = tempPurchaseData.DayHaraimodosi
-    purchaseData.TotalPurchase = tempPurchaseData.TotalPurchase
-    purchaseData.TotalHaraimodosi = tempPurchaseData.TotalHaraimodosi
-    purchaseData.TicketCount = tempPurchaseData.TicketCount
-
-    if tempPurchaseData.TicketCount <= 0:
-        lib.ReleasePurchaseData(byref(tempPurchaseData))
-        return returnValue
-
-    # 馬券データ(全て)を格納するためのバッファを確保
-    allTicketBytes = bytearray(string_at(tempPurchaseData.TicketData, \
-        sizeof(ST_TICKET_DATA_INTERNAL) * tempPurchaseData.TicketCount))
-    
-    for i in range(tempPurchaseData.TicketCount):
-        # 1つ分の構造体データを格納するバッファを確保して情報を格納する
-        oneTicketBytes = bytearray(sizeof(ST_TICKET_DATA_INTERNAL))
-        for j in range(sizeof(ST_TICKET_DATA_INTERNAL)):   
-            oneTicketBytes[j] = allTicketBytes[j + i * sizeof(ST_TICKET_DATA_INTERNAL)]
-
-        # 馬券データ(1個)をインスタンスに変換
-        oneTicketData = ST_TICKET_DATA_INTERNAL.from_buffer(oneTicketBytes, 0)
-
-        # 返却用の馬券データ(1個)を生成
-        tempTicketData = ST_TICKET_DATA()
-
-        # 返却用のデータに値を設定
-        tempTicketData.DayFlag = oneTicketData.DayFlag
-        tempTicketData.DetailCount = oneTicketData.DetailCount
-        tempTicketData.Hour = oneTicketData.Hour
-        tempTicketData.Minute = oneTicketData.Minute
-        tempTicketData.Kingaku = oneTicketData.Kingaku
-        tempTicketData.Payout = oneTicketData.Payout
-        tempTicketData.ReceiptNo = oneTicketData.ReceiptNo
-
-        if oneTicketData.DetailCount <= 0:
-            lib.ReleasePurchaseData(byref(tempPurchaseData))
+    try:
+        if (returnValue & SUCCESS) != SUCCESS:
             return returnValue
 
-        # 詳細データ(全て)を格納するためのバッファを確保    
-        allDetailBytes = bytearray(string_at(oneTicketData.DetailData, \
-            sizeof(ST_TICKET_DATA_DETAIL) * oneTicketData.DetailCount))
+        tickets = _read_array(ST_TICKET_DATA_INTERNAL, tempPurchaseData.TicketData, tempPurchaseData.TicketCount)
 
-        for j in range(oneTicketData.DetailCount):
-            # 1つ分の構造体データを格納するバッファを確保して情報を格納する
-            oneDetailBytes = bytearray(sizeof(ST_TICKET_DATA_DETAIL))
-            for k in range(sizeof(ST_TICKET_DATA_DETAIL)):
-                oneDetailBytes[k] = allDetailBytes[k + j * sizeof(ST_TICKET_DATA_DETAIL)]
+        purchaseData.AvailableBetCount = tempPurchaseData.AvailableBetCount
+        purchaseData.Balance = tempPurchaseData.Balance
+        purchaseData.DayPurchase = tempPurchaseData.DayPurchase
+        purchaseData.DayHaraimodosi = tempPurchaseData.DayHaraimodosi
+        purchaseData.TotalPurchase = tempPurchaseData.TotalPurchase
+        purchaseData.TotalHaraimodosi = tempPurchaseData.TotalHaraimodosi
+        purchaseData.TicketCount = len(tickets)
 
-            # 詳細データ(1個)をインスタンスに変換
-            tempTicketData.DetailData.append(ST_TICKET_DATA_DETAIL.from_buffer(oneDetailBytes, 0))
-        
-        # 馬券データを引数に追加する
-        purchaseData.TicketData.append(tempTicketData)
-    
-    lib.ReleasePurchaseData(byref(tempPurchaseData))
+        for ticket in tickets:
+            # 明細を持たない受付は空のリストになる(後続の受付は正常に返される)
+            details = _read_array(ST_TICKET_DATA_DETAIL, ticket.DetailData, ticket.DetailCount)
 
-    return returnValue
+            tempTicketData = ST_TICKET_DATA()
+            tempTicketData.DayFlag = ticket.DayFlag
+            tempTicketData.ReceiptNo = ticket.ReceiptNo
+            tempTicketData.Hour = ticket.Hour
+            tempTicketData.Minute = ticket.Minute
+            tempTicketData.Kingaku = ticket.Kingaku
+            tempTicketData.Payout = ticket.Payout
+            tempTicketData.DetailCount = len(details)
+            tempTicketData.DetailData.extend(details)
+            purchaseData.TicketData.append(tempTicketData)
+
+        return returnValue
+    finally:
+        lib.ReleasePurchaseData(byref(tempPurchaseData))
 
 def get_purchase_summary(purchaseData : ST_PURCHASE_DATA) -> int:
     '''
@@ -616,12 +593,12 @@ def bet_win5_auto(mode : int, axisUmaban : str, betCount : int, kingaku : int,
     '''
         WIN5を「セレクト」または「ランダム」で購入する(中央競馬のみ)
 
-        買い目はサーバが生成する。生成された買い目はそのまま購入されるため、
+        買い目は I-PAT が生成する。生成された買い目はそのまま購入されるため、
         内容を事前に確認する手段は無い。実際に購入が行われる。
 
         mode        : WIN5_AUTO_SELECT(2) / WIN5_AUTO_RANDOM(3)
         axisUmaban  : セレクト時の軸馬番。5レース分をカンマ区切りで指定する(例 "3,0,7,0,12")。
-                      0のレースはサーバが選ぶ。すべて0は指定できない。ランダム時は None 可。
+                      0のレースは I-PAT が選ぶ。0にできるのは1〜4レース。ランダム時は None 可。
         betCount    : 生成させる点数(1〜50)
         kingaku     : 1点あたりの購入金額(円。100円単位)
     '''
@@ -644,143 +621,85 @@ def get_odds(place : int, raceNo : int, shikibetsu : int, oddsData : ST_ODDS_DAT
     '''
         オッズ取得処理実行(中央競馬・地方競馬・海外競馬に対応)
         単勝・複勝は基本オッズ、枠連〜三連単は全通りのオッズ表を取得する。
-        ネイティブ側で確保されたメモリは本関数内で解放する。
     '''
 
     global lib
 
-    # 内部的な構造体のインスタンスを生成する
     tempOddsData = ST_ODDS_DATA_INTERNAL()
 
-    # オッズを取得する
     returnValue = lib.GetOdds(place, raceNo, shikibetsu, byref(tempOddsData))
+    try:
+        oddsData.Place = tempOddsData.Place
+        oddsData.RaceNo = tempOddsData.RaceNo
+        oddsData.OddsTime = tempOddsData.OddsTime.decode('ascii', errors='ignore')
+        oddsData.DetailCount = tempOddsData.DetailCount
 
-    # 返却用のデータに値を設定
-    oddsData.Place = tempOddsData.Place
-    oddsData.RaceNo = tempOddsData.RaceNo
-    oddsData.OddsTime = tempOddsData.OddsTime.decode('ascii', errors='ignore')
-    oddsData.DetailCount = tempOddsData.DetailCount
+        if (returnValue & SUCCESS) == SUCCESS:
+            oddsData.OddsDetail.extend(_read_array(ST_ODDS_DETAIL, tempOddsData.DetailData, tempOddsData.DetailCount))
 
-    # 取得失敗・明細なしはここで解放して戻る
-    if (returnValue & 1) != 1 or tempOddsData.DetailCount <= 0 or not tempOddsData.DetailData:
-        lib.ReleaseOddsData(byref(tempOddsData))
         return returnValue
-
-    # オッズ明細(全て)を格納するためのバッファを確保(解放前に取り出す)
-    allDetailBytes = bytearray(string_at(tempOddsData.DetailData, \
-        sizeof(ST_ODDS_DETAIL) * tempOddsData.DetailCount))
-
-    for i in range(tempOddsData.DetailCount):
-        # 1つ分の構造体データを格納するバッファを確保して情報を格納する
-        oneDetailBytes = bytearray(sizeof(ST_ODDS_DETAIL))
-        for j in range(sizeof(ST_ODDS_DETAIL)):
-            oneDetailBytes[j] = allDetailBytes[j + i * sizeof(ST_ODDS_DETAIL)]
-
-        # オッズ明細(1個)をインスタンスに変換して追加する
-        oddsData.OddsDetail.append(ST_ODDS_DETAIL.from_buffer(oneDetailBytes, 0))
-
-    lib.ReleaseOddsData(byref(tempOddsData))
-
-    return returnValue
+    finally:
+        lib.ReleaseOddsData(byref(tempOddsData))
 
 def get_race_card(place : int, raceNo : int, raceCard : ST_RACECARD_DATA) -> int:
     '''
         出馬表取得処理実行(中央競馬・地方競馬・海外競馬に対応)
         各出走馬の枠番・馬番・馬名・性齢・馬体重・騎手・斤量・調教師・
         単勝人気・単勝/複勝オッズを取得する。
-        ネイティブ側で確保されたメモリは本関数内で解放する。
         EntryData の各要素は ST_ENTRY_DETAIL で、馬名等の文字列フィールドは
         UTF-8 の bytes のため利用時に .decode('utf-8') する。
     '''
 
     global lib
 
-    # 内部的な構造体のインスタンスを生成する
     tempRaceCardData = ST_RACECARD_DATA_INTERNAL()
 
-    # 出馬表を取得する
     returnValue = lib.GetRaceCard(place, raceNo, byref(tempRaceCardData))
+    try:
+        raceCard.Place = tempRaceCardData.Place
+        raceCard.RaceNo = tempRaceCardData.RaceNo
+        raceCard.OddsTime = tempRaceCardData.OddsTime.decode('ascii', errors='ignore')
+        raceCard.EntryCount = tempRaceCardData.EntryCount
+        raceCard.RaceName = tempRaceCardData.RaceName.decode('utf-8', errors='ignore')
+        # 発売締切時刻("HH:MM")と発売状態。海外開催でも取得できる
+        raceCard.Deadline = tempRaceCardData.Deadline.decode('ascii', errors='ignore')
+        raceCard.RaceStatus = tempRaceCardData.RaceStatus
 
-    # 返却用のデータに値を設定
-    raceCard.Place = tempRaceCardData.Place
-    raceCard.RaceNo = tempRaceCardData.RaceNo
-    raceCard.OddsTime = tempRaceCardData.OddsTime.decode('ascii', errors='ignore')
-    raceCard.EntryCount = tempRaceCardData.EntryCount
-    # レース名はUTF-8のbytesのためutf-8でデコードする
-    raceCard.RaceName = tempRaceCardData.RaceName.decode('utf-8', errors='ignore')
-    # 発売締切時刻("HH:MM")と発売状態。海外開催でも取得できる
-    raceCard.Deadline = tempRaceCardData.Deadline.decode('ascii', errors='ignore')
-    raceCard.RaceStatus = tempRaceCardData.RaceStatus
+        if (returnValue & SUCCESS) == SUCCESS:
+            raceCard.EntryData.extend(_read_array(ST_ENTRY_DETAIL, tempRaceCardData.EntryData, tempRaceCardData.EntryCount))
 
-    # 取得失敗・明細なしはここで解放して戻る
-    if (returnValue & 1) != 1 or tempRaceCardData.EntryCount <= 0 or not tempRaceCardData.EntryData:
-        lib.ReleaseRaceCardData(byref(tempRaceCardData))
         return returnValue
-
-    # 出走馬明細(全て)を格納するためのバッファを確保(解放前に取り出す)
-    allEntryBytes = bytearray(string_at(tempRaceCardData.EntryData, \
-        sizeof(ST_ENTRY_DETAIL) * tempRaceCardData.EntryCount))
-
-    for i in range(tempRaceCardData.EntryCount):
-        # 1つ分の構造体データを格納するバッファを確保して情報を格納する
-        oneEntryBytes = bytearray(sizeof(ST_ENTRY_DETAIL))
-        for j in range(sizeof(ST_ENTRY_DETAIL)):
-            oneEntryBytes[j] = allEntryBytes[j + i * sizeof(ST_ENTRY_DETAIL)]
-
-        # 出走馬明細(1個)をインスタンスに変換して追加する
-        raceCard.EntryData.append(ST_ENTRY_DETAIL.from_buffer(oneEntryBytes, 0))
-
-    lib.ReleaseRaceCardData(byref(tempRaceCardData))
-
-    return returnValue
+    finally:
+        lib.ReleaseRaceCardData(byref(tempRaceCardData))
 
 def get_notice(notice : ST_NOTICE_DATA) -> int:
     '''
         お知らせ取得処理実行
-        ログイン済みのセッションが必要(中央優先、失敗時は地方へフォールバック)。
+        ログイン済みのセッションが必要。
         お知らせが無い場合は Message が空文字・ItemCount が 0 で成功を返す。
-        ネイティブ側で確保されたメモリは本関数内で解放する。
     '''
 
     global lib
 
-    # 内部的な構造体のインスタンスを生成する
     tempNoticeData = ST_NOTICE_DATA_INTERNAL()
 
-    # お知らせを取得する
     returnValue = lib.GetNotice(byref(tempNoticeData))
+    try:
+        notice.Message = tempNoticeData.Message.decode('utf-8', errors='ignore')
+        notice.NoticeNo = tempNoticeData.NoticeNo.decode('utf-8', errors='ignore')
+        notice.NoticeType = tempNoticeData.NoticeType.decode('utf-8', errors='ignore')
+        notice.ItemCount = tempNoticeData.ItemCount
 
-    # 返却用のデータに値を設定(文字列はUTF-8のbytes)
-    notice.Message = tempNoticeData.Message.decode('utf-8', errors='ignore')
-    notice.NoticeNo = tempNoticeData.NoticeNo.decode('utf-8', errors='ignore')
-    notice.NoticeType = tempNoticeData.NoticeType.decode('utf-8', errors='ignore')
-    notice.ItemCount = tempNoticeData.ItemCount
+        if (returnValue & SUCCESS) == SUCCESS:
+            for rawItem in _read_array(ST_NOTICE_ITEM_INTERNAL, tempNoticeData.ItemData, tempNoticeData.ItemCount):
+                item = ST_NOTICE_ITEM()
+                item.Title = rawItem.Title.decode('utf-8', errors='ignore')
+                item.Date = rawItem.Date.decode('utf-8', errors='ignore')
+                item.Url = rawItem.Url.decode('utf-8', errors='ignore')
+                item.Icon = rawItem.Icon.decode('utf-8', errors='ignore')
+                item.Color = rawItem.Color.decode('utf-8', errors='ignore')
+                notice.ItemData.append(item)
 
-    # 取得失敗・一覧なしはここで解放して戻る
-    if (returnValue & SUCCESS) != SUCCESS or tempNoticeData.ItemCount <= 0 or not tempNoticeData.ItemData:
-        lib.ReleaseNoticeData(byref(tempNoticeData))
         return returnValue
-
-    # お知らせ一覧(全て)を格納するためのバッファを確保(解放前に取り出す)
-    allItemBytes = bytearray(string_at(tempNoticeData.ItemData, \
-        sizeof(ST_NOTICE_ITEM_INTERNAL) * tempNoticeData.ItemCount))
-
-    for i in range(tempNoticeData.ItemCount):
-        # 1つ分の構造体データを格納するバッファを確保して情報を格納する
-        oneItemBytes = bytearray(sizeof(ST_NOTICE_ITEM_INTERNAL))
-        for j in range(sizeof(ST_NOTICE_ITEM_INTERNAL)):
-            oneItemBytes[j] = allItemBytes[j + i * sizeof(ST_NOTICE_ITEM_INTERNAL)]
-
-        rawItem = ST_NOTICE_ITEM_INTERNAL.from_buffer(oneItemBytes, 0)
-
-        item = ST_NOTICE_ITEM()
-        item.Title = rawItem.Title.decode('utf-8', errors='ignore')
-        item.Date = rawItem.Date.decode('utf-8', errors='ignore')
-        item.Url = rawItem.Url.decode('utf-8', errors='ignore')
-        item.Icon = rawItem.Icon.decode('utf-8', errors='ignore')
-        item.Color = rawItem.Color.decode('utf-8', errors='ignore')
-        notice.ItemData.append(item)
-
-    lib.ReleaseNoticeData(byref(tempNoticeData))
-
-    return returnValue
+    finally:
+        lib.ReleaseNoticeData(byref(tempNoticeData))

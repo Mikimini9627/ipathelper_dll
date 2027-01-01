@@ -97,7 +97,7 @@ namespace IpatHelper_DotNetSampleApl
         // 会場ごとの処理結果
         public struct ST_VENUE_RESULT
         {
-            public uint httpStatus;      // 最後に受信した応答のHTTPステータス(受信していなければ0)
+            public uint httpStatus;      // 最後に受信したHTTPステータス(受信していなければ0)
             public uint betCount;        // 購入が確定した件数(渡した順に先頭からこの件数までが購入済み)
             public uint betAmount;       // 購入が確定した金額の合計(円)
             public string errorCode;     // I-PATのエラーコード(無ければ空文字)
@@ -444,7 +444,7 @@ namespace IpatHelper_DotNetSampleApl
         /// </summary>
         public enum LogLevel
         {
-            /// <summary>詳細トレース。入出金失敗時の応答本文の抜粋はこのレベルでのみ通知される。</summary>
+            /// <summary>詳細トレース。入出金に失敗したときの I-PAT の画面の抜粋はこのレベルでのみ通知される。</summary>
             Trace = 0,
             /// <summary>情報 (既定)</summary>
             Info = 1,
@@ -455,7 +455,7 @@ namespace IpatHelper_DotNetSampleApl
         }
 
         /// <summary>
-        /// DLL 内部のログを受け取るハンドラ。
+        /// IpatHelper のログを受け取るハンドラ。
         /// </summary>
         /// <param name="level">ログレベル</param>
         /// <param name="message">ログ本文 (UTF-8 からデコード済み)</param>
@@ -467,15 +467,14 @@ namespace IpatHelper_DotNetSampleApl
         private static LogHandler _logHandler;
 
         /// <summary>
-        /// <para>DLL 内部のログを受け取るハンドラを登録する。null で解除。</para>
-        /// <para>入出金はサーバがエラーコードを返さないため、失敗の原因を知るには
+        /// <para>IpatHelper のログを受け取るハンドラを登録する。null で解除。</para>
+        /// <para>入出金ではエラーコードを取得できないため、失敗の原因を知るには
         /// このログが唯一の手掛かりになる。失敗した段階・画面ID・タイトルは
-        /// <see cref="LogLevel.Error"/> で通知されるが、サーバ側の拒否理由が載る
-        /// 応答本文の抜粋は <see cref="LogLevel.Trace"/> を指定したときのみ通知される。</para>
-        /// <para>注意: ハンドラは DLL 内部ロックを保持したまま呼ばれるため、
-        /// ハンドラ内から本クラスの API を呼び返さないこと (デッドロックする)。
+        /// <see cref="LogLevel.Error"/> で通知されるが、I-PAT が表示した拒否理由を含む
+        /// 画面の抜粋は <see cref="LogLevel.Trace"/> を指定したときのみ通知される。</para>
+        /// <para>注意: ハンドラ内から本クラスの API を呼び返さないこと (デッドロックする)。
         /// また Login 中は中央・地方の 2 スレッドから同時に呼ばれる。</para>
-        /// <para>応答本文の抜粋には口座番号や残高が含まれ得るため、
+        /// <para>画面の抜粋には口座番号や残高が含まれ得るため、
         /// Trace は調査時のみ指定し、ログの取り扱いに注意すること。</para>
         /// </summary>
         /// <param name="handler">ログハンドラ (null で解除)</param>
@@ -486,21 +485,23 @@ namespace IpatHelper_DotNetSampleApl
 
             if (handler == null)
             {
-                // 解除時は DLL 側が排他ロックを取るため、戻った時点で実行中の呼び出しは無い
+                // 解除から戻った時点で、実行中の呼び出しは無い
                 NativeMethods.SetLogCallback(null, (int)minLevel);
                 _nativeLogCallback = null;
                 return;
             }
 
-            _nativeLogCallback = (level, message) =>
+            NativeMethods.LogCallback callback = (level, message) =>
             {
                 // message は UTF-8 の null 終端文字列。既定のマーシャリング (ANSI) では
                 // 日本語が化けるため IntPtr で受けて明示的にデコードする。
                 string text = message == IntPtr.Zero ? string.Empty : PtrToStringUtf8(message);
                 try { _logHandler?.Invoke((LogLevel)level, text); }
-                catch { /* ハンドラ側の例外をネイティブへ伝播させない */ }
+                catch { /* ハンドラの例外は無視する */ }
             };
-            NativeMethods.SetLogCallback(_nativeLogCallback, (int)minLevel);
+            NativeMethods.SetLogCallback(callback, (int)minLevel);
+            // 前のデリゲートは、登録が切り替わるまで破棄させない
+            _nativeLogCallback = callback;
         }
 
         private static string PtrToStringUtf8(IntPtr ptr)
@@ -672,94 +673,52 @@ namespace IpatHelper_DotNetSampleApl
             };
 
             uint returnValue = NativeMethods.GetPurchaseData(ref tempTicketData);
-            if ((returnValue & 1) != 1)
+            try
             {
-                NativeMethods.ReleasePurchaseData(ref tempTicketData);
-                purchaseData = new ST_PURCHASE_DATA();
-                return returnValue;
-            }
-
-            purchaseData = new ST_PURCHASE_DATA()
-            {
-                remainBetCount = tempTicketData.remainBetCount,
-                balance = tempTicketData.balance,
-                dayPurchase = tempTicketData.dayPurchase,
-                dayHaraimodosi = tempTicketData.dayHaraimodosi,
-                totalPurchase = tempTicketData.totalPurchase,
-                totalHaraimodosi = tempTicketData.totalHaraimodosi,
-                ticketCount = tempTicketData.ticketCount,
-                ticketData = new ST_TICKET_DATA[tempTicketData.ticketCount]
-            };
-
-            if (tempTicketData.ticketCount <= 0)
-            {
-                NativeMethods.ReleasePurchaseData(ref tempTicketData);
-                return returnValue;
-            }
-
-            // 構造体データ格納用バッファを確保する
-            byte[] allTicketBytes = new byte[Marshal.SizeOf(typeof(ST_TICKET_DATA_INTERNAL)) * tempTicketData.ticketCount];
-
-            // IntPtrからbyte配列に変換する
-            Marshal.Copy(tempTicketData.ticketData, allTicketBytes, 0, allTicketBytes.Length);
-
-            for (int i = 0; i < tempTicketData.ticketCount; i++)
-            {
-                // 1つの構造体サイズ分のポインタを確保する
-                IntPtr tempPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ST_TICKET_DATA_INTERNAL)));
-
-                // バイト配列から1つの構造体分のデータをコピーする
-                Marshal.Copy(allTicketBytes, i * Marshal.SizeOf(typeof(ST_TICKET_DATA_INTERNAL)), tempPtr, Marshal.SizeOf(typeof(ST_TICKET_DATA_INTERNAL)));
-
-                // ポインタを構造体に変換する
-                ST_TICKET_DATA_INTERNAL tempTicket = (ST_TICKET_DATA_INTERNAL)Marshal.PtrToStructure(tempPtr, typeof(ST_TICKET_DATA_INTERNAL));
-
-                // 使用したポインタを解放する
-                Marshal.FreeHGlobal(tempPtr);
-
-                purchaseData.ticketData[i] = new ST_TICKET_DATA()
+                if ((returnValue & (uint)RETURN_VALUE.SUCCESS) == 0)
                 {
-                    dayFlag = tempTicket.dayFlag,
-                    receiptNo = tempTicket.receiptNo,
-                    hour = tempTicket.hour,
-                    minute = tempTicket.minute,
-                    kingaku = tempTicket.kingaku,
-                    payout = tempTicket.payout,
-                    detailCount = tempTicket.detailCount,
-                    detailData = new ST_TICKET_DATA_DETAIL[tempTicket.detailCount]
-                };
-
-                if (tempTicket.detailCount <= 0)
-                {
-                    NativeMethods.ReleasePurchaseData(ref tempTicketData);
+                    purchaseData = new ST_PURCHASE_DATA();
                     return returnValue;
                 }
 
-                // 構造体データ格納用バッファを確保する
-                byte[] allDetailBytes = new byte[Marshal.SizeOf(typeof(ST_TICKET_DATA_DETAIL)) * tempTicket.detailCount];
+                ST_TICKET_DATA_INTERNAL[] tickets = ReadArray<ST_TICKET_DATA_INTERNAL>(tempTicketData.ticketData, tempTicketData.ticketCount);
 
-                // IntPtrからbyte配列に変換する
-                Marshal.Copy(tempTicket.detailData, allDetailBytes, 0, allDetailBytes.Length);
-
-                for (int j = 0; j < tempTicket.detailCount; j++)
+                purchaseData = new ST_PURCHASE_DATA()
                 {
-                    // 1つの構造体サイズ分のポインタを確保する
-                    tempPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ST_TICKET_DATA_DETAIL)));
+                    remainBetCount = tempTicketData.remainBetCount,
+                    balance = tempTicketData.balance,
+                    dayPurchase = tempTicketData.dayPurchase,
+                    dayHaraimodosi = tempTicketData.dayHaraimodosi,
+                    totalPurchase = tempTicketData.totalPurchase,
+                    totalHaraimodosi = tempTicketData.totalHaraimodosi,
+                    ticketCount = (uint)tickets.Length,
+                    ticketData = new ST_TICKET_DATA[tickets.Length]
+                };
 
-                    // バイト配列から1つの構造体分のデータをコピーする
-                    Marshal.Copy(allDetailBytes, j * Marshal.SizeOf(typeof(ST_TICKET_DATA_DETAIL)), tempPtr, Marshal.SizeOf(typeof(ST_TICKET_DATA_DETAIL)));
+                for (int i = 0; i < tickets.Length; i++)
+                {
+                    // 明細を持たない受付は空の配列になる(後続の受付は正常に返される)
+                    ST_TICKET_DATA_DETAIL[] details = ReadArray<ST_TICKET_DATA_DETAIL>(tickets[i].detailData, tickets[i].detailCount);
 
-                    // ポインタを構造体に変換する
-                    purchaseData.ticketData[i].detailData[j] = (ST_TICKET_DATA_DETAIL)Marshal.PtrToStructure(tempPtr, typeof(ST_TICKET_DATA_DETAIL));
-
-                    // 使用したポインタを解放する
-                    Marshal.FreeHGlobal(tempPtr);
+                    purchaseData.ticketData[i] = new ST_TICKET_DATA()
+                    {
+                        dayFlag = tickets[i].dayFlag,
+                        receiptNo = tickets[i].receiptNo,
+                        hour = tickets[i].hour,
+                        minute = tickets[i].minute,
+                        kingaku = tickets[i].kingaku,
+                        payout = tickets[i].payout,
+                        detailCount = (uint)details.Length,
+                        detailData = details
+                    };
                 }
+
+                return returnValue;
             }
-
-            NativeMethods.ReleasePurchaseData(ref tempTicketData);
-
-            return returnValue;
+            finally
+            {
+                NativeMethods.ReleasePurchaseData(ref tempTicketData);
+            }
         }
 
         /// <summary>
@@ -937,21 +896,21 @@ namespace IpatHelper_DotNetSampleApl
         /// </summary>
         public enum Win5AutoMode
         {
-            /// <summary>セレクト: 軸馬を指定し、残りはサーバが選ぶ</summary>
+            /// <summary>セレクト: 軸馬を指定し、残りは I-PAT が選ぶ</summary>
             Select = 2,
-            /// <summary>ランダム: すべてサーバが選ぶ</summary>
+            /// <summary>ランダム: すべて I-PAT が選ぶ</summary>
             Random = 3,
         }
 
         /// <summary>
         /// <para>WIN5 を「セレクト」または「ランダム」で購入する (中央競馬のみ)。</para>
-        /// <para>買い目はサーバが生成する。生成された買い目はそのまま購入されるため、
+        /// <para>買い目は I-PAT が生成する。生成された買い目はそのまま購入されるため、
         /// 内容を事前に確認する手段は無い。<b>実際に購入が行われる。</b></para>
         /// </summary>
         /// <param name="mode">購入方式</param>
         /// <param name="axisUmaban">
         /// セレクト時の軸馬番。5 レース分をカンマ区切りで指定する (例 "3,0,7,0,12")。
-        /// 0 のレースはサーバが選ぶ。<b>すべて 0 は指定できない</b>。ランダム時は無視される。
+        /// 0 のレースは I-PAT が選ぶ。<b>0 にできるのは 1〜4 レース</b>。ランダム時は無視される。
         /// </param>
         /// <param name="betCount">生成させる点数 (1〜50)</param>
         /// <param name="kingaku">1 点あたりの購入金額 (円。100 円単位)</param>
@@ -996,38 +955,33 @@ namespace IpatHelper_DotNetSampleApl
             };
 
             uint returnValue = NativeMethods.GetOdds((ushort)place, raceNo, (byte)shikibetsu, ref tempOddsData);
-
-            oddsData = new ST_ODDS_DATA()
+            try
             {
-                place = tempOddsData.place,
-                raceNo = tempOddsData.raceNo,
-                oddsTime = tempOddsData.oddsTime != null
-                    ? Encoding.ASCII.GetString(tempOddsData.oddsTime).TrimEnd('\0')
-                    : string.Empty,
-                detailCount = tempOddsData.detailCount,
-                oddsDetail = Array.Empty<ST_ODDS_DETAIL>()
-            };
+                oddsData = new ST_ODDS_DATA()
+                {
+                    place = tempOddsData.place,
+                    raceNo = tempOddsData.raceNo,
+                    oddsTime = tempOddsData.oddsTime != null
+                        ? Encoding.ASCII.GetString(tempOddsData.oddsTime).TrimEnd('\0')
+                        : string.Empty,
+                    detailCount = tempOddsData.detailCount,
+                    oddsDetail = Array.Empty<ST_ODDS_DETAIL>()
+                };
 
-            // 取得失敗、または明細が無い場合はここで解放して戻る
-            if ((returnValue & 1) != 1 || tempOddsData.detailCount <= 0 || tempOddsData.detailData == IntPtr.Zero)
-            {
-                NativeMethods.ReleaseOddsData(ref tempOddsData);
+                // 取得失敗、または明細が無い場合
+                if ((returnValue & 1) != 1 || tempOddsData.detailCount <= 0 || tempOddsData.detailData == IntPtr.Zero)
+                {
+                    return returnValue;
+                }
+
+                oddsData.oddsDetail = ReadArray<ST_ODDS_DETAIL>(tempOddsData.detailData, tempOddsData.detailCount);
+
                 return returnValue;
             }
-
-            // ネイティブ側で確保された明細配列をマネージド配列へ複製する
-            oddsData.oddsDetail = new ST_ODDS_DETAIL[tempOddsData.detailCount];
-            int detailSize = Marshal.SizeOf(typeof(ST_ODDS_DETAIL));
-            for (int i = 0; i < tempOddsData.detailCount; i++)
+            finally
             {
-                IntPtr elementPtr = IntPtr.Add(tempOddsData.detailData, i * detailSize);
-                oddsData.oddsDetail[i] = Marshal.PtrToStructure<ST_ODDS_DETAIL>(elementPtr);
+                NativeMethods.ReleaseOddsData(ref tempOddsData);
             }
-
-            // データの複製が終わったら、取得と同時にネイティブ側のメモリを解放する
-            NativeMethods.ReleaseOddsData(ref tempOddsData);
-
-            return returnValue;
         }
 
         /// <summary>
@@ -1052,66 +1006,67 @@ namespace IpatHelper_DotNetSampleApl
             };
 
             uint returnValue = NativeMethods.GetRaceCard((ushort)place, raceNo, ref tempRaceCardData);
-
-            raceCard = new ST_RACECARD_DATA()
+            try
             {
-                place = tempRaceCardData.usPlace,
-                raceNo = tempRaceCardData.ucRaceNo,
-                oddsTime = DecodeUtf8(tempRaceCardData.szOddsTime),
-                entryCount = tempRaceCardData.unEntryCount,
-                entries = Array.Empty<ST_ENTRY_DETAIL>(),
-                raceName = DecodeUtf8(tempRaceCardData.szRaceName),
-                deadline = DecodeUtf8(tempRaceCardData.szDeadline),
-                raceStatus = (RACE_STATUS)tempRaceCardData.ucRaceStatus
-            };
+                raceCard = new ST_RACECARD_DATA()
+                {
+                    place = tempRaceCardData.usPlace,
+                    raceNo = tempRaceCardData.ucRaceNo,
+                    oddsTime = DecodeUtf8(tempRaceCardData.szOddsTime),
+                    entryCount = tempRaceCardData.unEntryCount,
+                    entries = Array.Empty<ST_ENTRY_DETAIL>(),
+                    raceName = DecodeUtf8(tempRaceCardData.szRaceName),
+                    deadline = DecodeUtf8(tempRaceCardData.szDeadline),
+                    raceStatus = (RACE_STATUS)tempRaceCardData.ucRaceStatus
+                };
 
-            // 取得失敗、または明細が無い場合はここで解放して戻る
-            if ((returnValue & 1) != 1 || tempRaceCardData.unEntryCount <= 0 || tempRaceCardData.pobjEntry == IntPtr.Zero)
-            {
-                NativeMethods.ReleaseRaceCardData(ref tempRaceCardData);
+                // 取得失敗、または明細が無い場合
+                if ((returnValue & 1) != 1 || tempRaceCardData.unEntryCount <= 0 || tempRaceCardData.pobjEntry == IntPtr.Zero)
+                {
+                    return returnValue;
+                }
+
+                ST_ENTRY_DETAIL_INTERNAL[] entries = ReadArray<ST_ENTRY_DETAIL_INTERNAL>(tempRaceCardData.pobjEntry, tempRaceCardData.unEntryCount);
+                raceCard.entries = new ST_ENTRY_DETAIL[entries.Length];
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    ST_ENTRY_DETAIL_INTERNAL e = entries[i];
+
+                    raceCard.entries[i] = new ST_ENTRY_DETAIL()
+                    {
+                        wakuban = e.ucWakuban,
+                        umaban = e.ucUmaban,
+                        horseName = DecodeUtf8(e.szHorseName),
+                        sex = DecodeUtf8(e.szSex),
+                        age = e.ucAge,
+                        weightStatus = e.ucWeightStatus,
+                        weight = e.usWeight,
+                        weightDiffCode = e.ucWeightDiffCode,
+                        weightDiff = e.usWeightDiff,
+                        apprentice = e.ucApprentice,
+                        jockeyName = DecodeUtf8(e.szJockeyName),
+                        burden = e.usBurden,
+                        trainerName = DecodeUtf8(e.szTrainerName),
+                        winPopular = e.usWinPopular,
+                        winOddsStatus = e.ucWinOddsStatus,
+                        winOdds = e.unWinOdds,
+                        placeOddsStatus = e.ucPlaceOddsStatus,
+                        placeOddsLow = e.unPlaceOddsLow,
+                        placeOddsHigh = e.unPlaceOddsHigh
+                    };
+                }
+
                 return returnValue;
             }
-
-            // ネイティブ側で確保された明細配列をマネージド配列へ複製する
-            raceCard.entries = new ST_ENTRY_DETAIL[tempRaceCardData.unEntryCount];
-            int entrySize = Marshal.SizeOf(typeof(ST_ENTRY_DETAIL_INTERNAL));
-            for (int i = 0; i < tempRaceCardData.unEntryCount; i++)
+            finally
             {
-                IntPtr elementPtr = IntPtr.Add(tempRaceCardData.pobjEntry, i * entrySize);
-                ST_ENTRY_DETAIL_INTERNAL e = Marshal.PtrToStructure<ST_ENTRY_DETAIL_INTERNAL>(elementPtr);
-
-                raceCard.entries[i] = new ST_ENTRY_DETAIL()
-                {
-                    wakuban = e.ucWakuban,
-                    umaban = e.ucUmaban,
-                    horseName = DecodeUtf8(e.szHorseName),
-                    sex = DecodeUtf8(e.szSex),
-                    age = e.ucAge,
-                    weightStatus = e.ucWeightStatus,
-                    weight = e.usWeight,
-                    weightDiffCode = e.ucWeightDiffCode,
-                    weightDiff = e.usWeightDiff,
-                    apprentice = e.ucApprentice,
-                    jockeyName = DecodeUtf8(e.szJockeyName),
-                    burden = e.usBurden,
-                    trainerName = DecodeUtf8(e.szTrainerName),
-                    winPopular = e.usWinPopular,
-                    winOddsStatus = e.ucWinOddsStatus,
-                    winOdds = e.unWinOdds,
-                    placeOddsStatus = e.ucPlaceOddsStatus,
-                    placeOddsLow = e.unPlaceOddsLow,
-                    placeOddsHigh = e.unPlaceOddsHigh
-                };
+                NativeMethods.ReleaseRaceCardData(ref tempRaceCardData);
             }
-
-            NativeMethods.ReleaseRaceCardData(ref tempRaceCardData);
-
-            return returnValue;
         }
 
         /// <summary>
         /// お知らせ取得処理実行
-        /// ログイン済みのセッションが必要(中央優先、失敗時は地方へフォールバック)。
+        /// ログイン済みのセッションが必要。
         /// お知らせが無い場合は message が空文字・itemCount が 0 で成功を返す。
         /// </summary>
         /// <param name="notice">取得したお知らせ情報</param>
@@ -1128,45 +1083,64 @@ namespace IpatHelper_DotNetSampleApl
             };
 
             uint returnValue = NativeMethods.GetNotice(ref tempNoticeData);
-
-            notice = new ST_NOTICE_DATA()
+            try
             {
-                message = DecodeUtf8(tempNoticeData.szMessage),
-                noticeNo = DecodeUtf8(tempNoticeData.szNoticeNo),
-                noticeType = DecodeUtf8(tempNoticeData.szNoticeType),
-                itemCount = tempNoticeData.unItemCount,
-                items = Array.Empty<ST_NOTICE_ITEM>()
-            };
+                notice = new ST_NOTICE_DATA()
+                {
+                    message = DecodeUtf8(tempNoticeData.szMessage),
+                    noticeNo = DecodeUtf8(tempNoticeData.szNoticeNo),
+                    noticeType = DecodeUtf8(tempNoticeData.szNoticeType),
+                    itemCount = tempNoticeData.unItemCount,
+                    items = Array.Empty<ST_NOTICE_ITEM>()
+                };
 
-            // 取得失敗、または一覧が無い場合はここで解放して戻る
-            if ((returnValue & (uint)RETURN_VALUE.SUCCESS) == 0 || tempNoticeData.unItemCount <= 0 || tempNoticeData.pobjItem == IntPtr.Zero)
-            {
-                NativeMethods.ReleaseNoticeData(ref tempNoticeData);
+                // 取得失敗、または一覧が無い場合
+                if ((returnValue & (uint)RETURN_VALUE.SUCCESS) == 0 || tempNoticeData.unItemCount <= 0 || tempNoticeData.pobjItem == IntPtr.Zero)
+                {
+                    return returnValue;
+                }
+
+                ST_NOTICE_ITEM_INTERNAL[] items = ReadArray<ST_NOTICE_ITEM_INTERNAL>(tempNoticeData.pobjItem, tempNoticeData.unItemCount);
+                notice.items = new ST_NOTICE_ITEM[items.Length];
+                for (int i = 0; i < items.Length; i++)
+                {
+                    ST_NOTICE_ITEM_INTERNAL item = items[i];
+
+                    notice.items[i] = new ST_NOTICE_ITEM()
+                    {
+                        title = DecodeUtf8(item.szTitle),
+                        date = DecodeUtf8(item.szDate),
+                        url = DecodeUtf8(item.szUrl),
+                        icon = DecodeUtf8(item.szIcon),
+                        color = DecodeUtf8(item.szColor)
+                    };
+                }
+
                 return returnValue;
             }
-
-            // ネイティブ側で確保された一覧配列をマネージド配列へ複製する
-            notice.items = new ST_NOTICE_ITEM[tempNoticeData.unItemCount];
-            int itemSize = Marshal.SizeOf(typeof(ST_NOTICE_ITEM_INTERNAL));
-            for (int i = 0; i < tempNoticeData.unItemCount; i++)
+            finally
             {
-                IntPtr elementPtr = IntPtr.Add(tempNoticeData.pobjItem, i * itemSize);
-                ST_NOTICE_ITEM_INTERNAL item = Marshal.PtrToStructure<ST_NOTICE_ITEM_INTERNAL>(elementPtr);
+                NativeMethods.ReleaseNoticeData(ref tempNoticeData);
+            }
+        }
 
-                notice.items[i] = new ST_NOTICE_ITEM()
-                {
-                    title = DecodeUtf8(item.szTitle),
-                    date = DecodeUtf8(item.szDate),
-                    url = DecodeUtf8(item.szUrl),
-                    icon = DecodeUtf8(item.szIcon),
-                    color = DecodeUtf8(item.szColor)
-                };
+        /// <summary>
+        /// DLL が返した配列を、解放後も使えるマネージド配列へ複製する
+        /// </summary>
+        private static T[] ReadArray<T>(IntPtr source, uint count) where T : struct
+        {
+            if (source == IntPtr.Zero || count == 0)
+            {
+                return Array.Empty<T>();
             }
 
-            // データの複製が終わったら、取得と同時にネイティブ側のメモリを解放する
-            NativeMethods.ReleaseNoticeData(ref tempNoticeData);
-
-            return returnValue;
+            T[] elements = new T[count];
+            int size = Marshal.SizeOf<T>();
+            for (int i = 0; i < elements.Length; i++)
+            {
+                elements[i] = Marshal.PtrToStructure<T>(IntPtr.Add(source, i * size));
+            }
+            return elements;
         }
 
         /// <summary>

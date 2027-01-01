@@ -31,8 +31,8 @@ public class Program {
 		//IpatHelperのインスタンスを取得する
 		IpatHelper iPatHelper = new IpatHelper();
 		
-		//DLL内部のログを受け取る(調査時は LOG_LEVEL_TRACE)
-		//入出金はサーバがエラーコードを返さないため、失敗の原因を知る唯一の手段になる
+		//IpatHelper のログを受け取る(調査時は LOG_LEVEL_TRACE)
+		//入出金ではエラーコードを取得できないため、失敗の原因を知る唯一の手段になる
 		iPatHelper.SetLogCallback((level, message) -> {
 			String[] levelName = { "TRACE", "INFO", "WARN", "ERROR" };
 			//メッセージはUTF-8のnull終端文字列
@@ -51,7 +51,7 @@ public class Program {
 			return;
 		}
 
-		//お知らせ取得。解放はラッパー内部で実施される
+		//お知らせ取得
 		IpatHelper.ST_NOTICE_DATA notice = new IpatHelper.ST_NOTICE_DATA();
 		returnValue = iPatHelper.GetNotice(notice);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) == IpatHelper.ReturnValue.SUCCESS) {
@@ -63,7 +63,7 @@ public class Program {
 			}
 		}
 
-		//オッズ取得(馬連・中央競馬/地方競馬/海外競馬に対応)。解放はラッパー内部で実施される
+		//オッズ取得(馬連・中央競馬/地方競馬/海外競馬に対応)
 		IpatHelper.ST_ODDS_DATA oddsData = new IpatHelper.ST_ODDS_DATA();
 		returnValue = iPatHelper.GetOdds(IpatHelper.Kaisai.KAISAI_TOKYO, 11, IpatHelper.Shikibetsu.SHIKIBETSU_QUINELLA, oddsData);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) == IpatHelper.ReturnValue.SUCCESS) {
@@ -74,7 +74,7 @@ public class Program {
 			}
 		}
 
-		//出馬表取得(中央競馬/地方競馬/海外競馬に対応)。解放はラッパー内部で実施される
+		//出馬表取得(中央競馬/地方競馬/海外競馬に対応)
 		IpatHelper.ST_RACECARD_DATA raceCard = new IpatHelper.ST_RACECARD_DATA();
 		returnValue = iPatHelper.GetRaceCard(IpatHelper.Kaisai.KAISAI_TOKYO, 11, raceCard);
 		if((returnValue & IpatHelper.ReturnValue.SUCCESS) == IpatHelper.ReturnValue.SUCCESS) {

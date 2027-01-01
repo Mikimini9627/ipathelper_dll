@@ -33,7 +33,7 @@ static void printBetFailure(unsigned int unReturn)
 	}
 }
 
-// DLL 内部のログを受け取るコールバック。入出金はサーバがエラーコードを返さないため、
+// IpatHelper のログを受け取るコールバック。入出金ではエラーコードを取得できないため、
 // 失敗の原因を知るにはこのコールバックが唯一の手段になる。
 // 呼び出し規約は __cdecl。コールバックの中から本 DLL の API を呼び返さないこと(デッドロックする)。
 static void __cdecl onLog(int nLevel, const char* pszMessage)
@@ -202,7 +202,7 @@ int main()
 	}
 
 	// WIN5のセレクト/ランダム購入(中央競馬のみ)。
-	// 買い目はサーバが生成してそのまま購入されるため、内容を事前に確認することはできない。
+	// 買い目は I-PAT が生成してそのまま購入されるため、内容を事前に確認することはできない。
 	// 実際に購入されるので、有効化する前に必ず利用者の確認を取ること。
 	//
 	// unReturn = BetWin5Auto((unsigned char)WIN5_AUTO_SELECT, "3,0,7,0,12", 5, 100, usYear, ucMonth, ucDay);
