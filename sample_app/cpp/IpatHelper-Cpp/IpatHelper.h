@@ -8,8 +8,7 @@
 constexpr auto DEPOSIT_DEFAULT_VALUE		= 1000;	// 自動入金のデフォルト値(円)
 constexpr auto DEFAULT_CONFIRM_TIMEOUT		= 10000;// 自動入金時のデフォルトタイムアウト(ms)
 constexpr auto DEFAULT_BET_INTERVAL			= 500;	// 馬券購入(分割送信)の間隔のデフォルト値(ms)
-// 旧名。実体はタイムアウトではなく分割送信の「間隔」のため DEFAULT_BET_INTERVAL へ改名した。
-// 既存の呼び出し元がソース互換を保てるようエイリアスとして残す(新規コードでは使わないこと)。
+// DEFAULT_BET_INTERVAL の旧名。値は同じ(新規コードでは DEFAULT_BET_INTERVAL を使うこと)。
 constexpr auto DEFAULT_BET_TIMEOUT			= DEFAULT_BET_INTERVAL;
 constexpr auto DEFAULT_RETRY_COUNT			= 10;	// 入出金処理のデフォルトリトライ回数
 
@@ -17,17 +16,16 @@ constexpr auto WIN5_RACE_COUNT				= 5;	// WIN5のレース数
 constexpr auto UMABAN_COLUMN_COUNT			= 3;	// フォーメーションでの列数
 constexpr auto UMABAN_TICKET_COLUMN_COUNT	= 5;	// フォーメーションでの列数(WIN5も含める)
 
-// 馬券1点の金額としてI-PATが表現できる上限。
-// 実際に指定できる上限は下記 MAX_TOTAL_AMOUNT_PER_SEND のほうが小さい。
+// 互換性のために残している定数。
+// 実際に指定できる1点あたりの金額の上限は下記 MAX_TOTAL_AMOUNT_PER_SEND。
 constexpr auto MAX_KINGAKU_UNIT				= 0xFFFF;					// 100円単位での上限
 constexpr auto MAX_KINGAKU_YEN				= MAX_KINGAKU_UNIT * 100;	// 6,553,500円
 
-// 1回の送信あたりの合計購入金額の上限(円)。I-PAT 側でも同じ上限が課されており、
-// 超過するとサーバに拒否される。1点でもこの上限が効くため、
-// 実際に指定できる1点あたりの金額上限もこの値になる(MAX_KINGAKU_YEN には到達しない)。
+// 1回の送信あたりの合計購入金額の上限(円)。
+// 1点でもこの上限が効くため、1点あたりの金額の上限もこの値になる。
 constexpr auto MAX_TOTAL_AMOUNT_PER_SEND	= 1000000;					// 1,000,000円
 
-// ST_RACECARD_DATA::ucRaceStatus の値 (I-PAT の開催メニュー jg[6] と同じ意味)。
+// ST_RACECARD_DATA::ucRaceStatus の値 (レースの発売状態)。
 constexpr unsigned char RACE_STATUS_ON_SALE		= 0;	// 発売中
 constexpr unsigned char RACE_STATUS_CLOSED		= 1;	// 発売終了
 constexpr unsigned char RACE_STATUS_CANCELED	= 2;	// 発売中止
@@ -35,9 +33,8 @@ constexpr unsigned char RACE_STATUS_BEFORE_SALE	= 3;	// 発売前
 constexpr unsigned char RACE_STATUS_UNKNOWN		= 0xFF;	// 取得できなかった
 
 // ST_TICKET_DATA_DETAIL::ucDecisionFlag の特別な値。
-// DECISIONFLAG は 1 始まりのため、0 はどの確定フラグとも衝突しない。
-// 応答が想定より短いなどでその明細を解析できなかったことを表す
-// (他の明細は正常に解析されている。→ README「解析できなかった明細」)。
+// その明細を取得できなかったことを表す(他の明細は正常に取得できている)。
+// DECISIONFLAG は 1 始まりのため、0 はどの確定フラグとも重ならない。
 constexpr unsigned char DECISION_FLAG_PARSE_FAILED = 0;
 
 // ---------------------------------------------------------------------------
@@ -55,12 +52,12 @@ constexpr unsigned char DECISION_FLAG_PARSE_FAILED = 0;
 
 // ---------------------------------------------------------------------------
 // スレッドと再入について
-//   通信を伴う公開関数は DLL 内部の単一ロックで直列化される。複数スレッドから同時に
-//   呼び出しても壊れないが、先行する呼び出しが完了するまでブロックする
+//   公開関数は複数のスレッドから呼び出せる。ただし通信を伴う関数は同時に 1 つだけ
+//   実行され、先に呼び出した処理が終わるまで待つ
 //   (投票・入出金は通信と残高反映待ちを含むため数分に及ぶことがある)。
-//   GetBetInstance / GetBetInstanceWin5 は通信もグローバル状態の参照も行わない
-//   純粋な入力変換のためロックを取らず、通信中でも並行して呼び出せる。
-//   例外は本 DLL の境界を越えない。内部で発生した例外は捕捉され UNSUCCESS になる。
+//   GetBetInstance / GetBetInstanceWin5 は通信を行わないため、他の関数の通信中でも
+//   並行して呼び出せる。
+//   本 DLL から C++ の例外が投げられることはない。失敗はすべて戻り値で返る。
 // ---------------------------------------------------------------------------
 
 #ifdef	__cplusplus
@@ -72,33 +69,32 @@ extern	"C" {
 	/// </summary>
 	enum LOG_LEVEL {
 		LOG_LEVEL_TRACE = 0,	///< 詳細トレース
-		LOG_LEVEL_INFO,			///< 情報 (既定の DEBUG_PRINTF はこのレベル)
+		LOG_LEVEL_INFO,			///< 情報
 		LOG_LEVEL_WARN,			///< 警告
 		LOG_LEVEL_ERROR			///< エラー
 	};
 
 	/// <summary>
-	/// ログコールバック型。DLL 内部のログを受け取るために利用者が実装する。
+	/// ログコールバック型。本 DLL のログを受け取るために利用者が実装する。
 	/// </summary>
 	/// <param name="nLevel">ログレベル (LOG_LEVEL)</param>
 	/// <param name="pszMessage">
-	/// ログ本文 (null 終端、UTF-8)。本 DLL は /utf-8 でコンパイルされるため、
-	/// ソース中の日本語メッセージは UTF-8 で渡されます。
-	/// C# では Encoding.UTF8 でデコードしてください (応答データ本文の各 API も UTF-8)。
+	/// ログ本文 (null 終端、UTF-8)。C# では Encoding.UTF8 でデコードしてください。
+	/// コールバックから戻ると無効になるため、後で使う場合はコピーしてください。
 	/// </param>
 	typedef void (IPAT_API *LogCallback)(int nLevel, const char* pszMessage);
 
 	/// <summary>
-	/// <para>ログコールバックを登録します。Release ビルドでもログを取得できます。</para>
+	/// <para>ログコールバックを登録します。</para>
 	/// <para>callback に nullptr を渡すと解除します。nMinLevel 未満のログは通知されません。</para>
-	/// <para>コールバック未登録時 (Release) はログ生成コスト自体が発生しません。</para>
 	/// <para>実装上の注意:</para>
-	/// <para>・コールバックは DLL 内部ロックを保持したまま呼ばれます。
-	/// コールバックから本 DLL の API を呼び返さないでください (デッドロックします)。</para>
-	/// <para>・Login 中は中央・地方の 2 スレッドから同時に呼ばれます。
+	/// <para>・コールバックの中から本 DLL の関数を呼び出さないでください (デッドロックします)。</para>
+	/// <para>・Login 中は 2 つのスレッドから同時に呼ばれることがあります。
 	/// スレッドセーフに実装してください。</para>
-	/// <para>・解除 (nullptr) の直後も、実行中の呼び出しが短時間残る可能性があります。
-	/// コールバック(C# ではデリゲート)の寿命は Logout 完了後まで保持してください。</para>
+	/// <para>・コールバック (C# ではデリゲート) は、解除するまで有効に保ってください。
+	/// 解除の呼び出しから戻った時点で、実行中のコールバックはありません。</para>
+	/// <para>・LOG_LEVEL_TRACE のログには口座番号や残高が含まれることがあります。
+	/// 問題の調査時だけ指定し、取り扱いに注意してください。</para>
 	/// </summary>
 	/// <param name="callback">ログコールバック (nullptr で解除)</param>
 	/// <param name="nMinLevel">通知する最小レベル (LOG_LEVEL)</param>
@@ -150,7 +146,7 @@ extern	"C" {
 
 	/// <summary>
 	/// <para>確定フラグ (ST_TICKET_DATA_DETAIL::ucDecisionFlag)。</para>
-	/// <para>0 は DECISION_FLAG_PARSE_FAILED (その明細を解析できなかった) のため、
+	/// <para>0 は DECISION_FLAG_PARSE_FAILED (その明細を取得できなかった) のため、
 	/// 1 始まりです。</para>
 	/// </summary>
 	enum class DECISIONFLAG {
@@ -380,10 +376,9 @@ extern	"C" {
 
 	/// <summary>
 	/// <para>方式</para>
-	/// <para>0〜8 は IPAT の送信方式コードと一致します。ながし系は買い目の列(買い目文字列の</para>
-	/// <para>ハイフン区切り)の意味が式別により異なります(詳細は README「買い目文字列の書式」)。</para>
-	/// <para>マルチ(WHEEL_MULTI_*)は馬単・三連単のみ有効で、GetBetInstance が内部で</para>
-	/// <para>基底のながし方式(軸1頭=WHEEL_1ST, 軸2頭=WHEEL_1ST_2ND)＋マルチフラグへ変換します。</para>
+	/// <para>ながし系は買い目の列(買い目文字列のハイフン区切り)の意味が式別により異なります。</para>
+	/// <para>マルチ(WHEEL_MULTI_*)は馬単・三連単のみ有効です。GetBetInstance が返す構造体では、</para>
+	/// <para>対応するながし方式(軸1頭=WHEEL_1ST, 軸2頭=WHEEL_1ST_2ND)になり、ucMulti が 1 になります。</para>
 	/// </summary>
 	enum class HOUSHIKI {
 
@@ -495,7 +490,7 @@ extern	"C" {
 
 		/// <summary>
 		/// <para>応援馬券 (同一馬の単勝＋複勝のセット)。方式は通常(NORMAL)・馬番1頭のみ。</para>
-		/// <para>購入時は単勝と複勝の2点として送信されるため、
+		/// <para>単勝と複勝の2点として購入されるため、
 		/// <b>購入履歴には単勝と複勝が別々の馬券として現れる</b>。</para>
 		/// <para>合計購入金額は指定金額の<b>2倍</b>になる (100円指定 = 単勝100円 + 複勝100円)。
 		/// 点数も2点として数える。</para>
@@ -546,26 +541,21 @@ extern	"C" {
 		FAILED_CHIHOU = 0b00001000,
 
 		/// <summary>
-		/// 中央競馬での通信に失敗(IPATレスポンスエラー)
+		/// 中央競馬での通信に失敗
 		/// </summary>
 		FAILED_COMMUNICATE_CHUOU = 0b00010000,
 
 		/// <summary>
-		/// 地方競馬での通信に失敗(IPATレスポンスエラー)
+		/// 地方競馬での通信に失敗
 		/// </summary>
 		FAILED_COMMUNICATE_CHIHOU = 0b00100000,
 
 		/// <summary>
-		/// <para>サービス時間外(ログインフォームが提供されていない)</para>
-		/// <para>ログインページ自体は受信できたにもかかわらず、ログインに必要な要素が</para>
-		/// <para>含まれていなかった場合に、FAILED_CHUOU / FAILED_CHIHOU と併せて立ちます。</para>
-		/// <para>最も多い原因は投票受付時間外です(特に地方競馬は営業時間外に必ずこの状態に</para>
-		/// <para>なります)。メンテナンス中も同じ状態になり得るため、両者は区別できません。</para>
-		/// <para>「時刻を見て事前に弾く」処理は本 DLL には入れていません。JRA の発売時間は</para>
-		/// <para>季節や開催により変動するため、DLL に時刻表を持たせるとサーバ側の変更に</para>
-		/// <para>追随できず、正しい時間帯なのに拒否する状態になり得るためです。</para>
-		/// <para>このフラグが立った場合、呼び出し側はリトライせず時間をおいて再試行してください</para>
-		/// <para>(ID・パスワード誤りや通信障害とは異なり、即座の再試行は必ず失敗します)。</para>
+		/// <para>サービス時間外(I-PATがログインを受け付けていない)</para>
+		/// <para>Login でのみ、FAILED_CHUOU / FAILED_CHIHOU と併せて立ちます。</para>
+		/// <para>最も多い原因は投票受付時間外です(地方競馬は営業時間外に必ずこの状態に</para>
+		/// <para>なります)。メンテナンス中も同じ状態になり、両者は区別できません。</para>
+		/// <para>すぐに再試行しても必ず失敗するため、時間をおいて再試行してください。</para>
 		/// </summary>
 		FAILED_OUT_OF_SERVICE = 0b01000000,
 
@@ -1014,26 +1004,25 @@ extern	"C" {
 		ST_ENTRY_DETAIL* pobjEntry;
 
 		/// <summary>
-		/// レース名(UTF-8)。開催メニュー(ri)から取得。取得できない場合は空文字。
+		/// レース名(UTF-8)。取得できない場合は空文字。
 		/// </summary>
 		char szRaceName[128];
 
 		/// <summary>
-		/// <para>発売締切時刻 "HH:MM"。開催メニュー(jg)から取得。</para>
-		/// <para>取得できない場合は空文字(該当レースが開催メニューに無いときなど)。</para>
+		/// 発売締切時刻 "HH:MM"。取得できない場合は空文字。
 		/// </summary>
 		char szDeadline[8];
 
 		/// <summary>
 		/// <para>レースの発売状態(0:発売中 1:発売終了 2:発売中止 3:発売前)。</para>
-		/// <para>開催メニュー(jg)から取得。取得できない場合は 0xFF。
-		/// 締切時刻だけでは「もう買えないのか」が判断できないため併せて返す。</para>
+		/// <para>取得できない場合は 0xFF。締切時刻だけでは購入可否が判断できないため
+		/// 併せて参照すること。</para>
 		/// </summary>
 		unsigned char ucRaceStatus;
 	};
 
 	/// <summary>
-	/// お知らせ一覧の1件分(sai配列の1要素)
+	/// お知らせ一覧の1件分
 	/// </summary>
 	struct ST_NOTICE_ITEM {
 
@@ -1069,22 +1058,22 @@ extern	"C" {
 	struct ST_NOTICE_DATA {
 
 		/// <summary>
-		/// 強制表示お知らせ本文(foinf, UTF-8)。無い場合は空文字。
+		/// 強制表示お知らせ本文(UTF-8)。無い場合は空文字。
 		/// </summary>
 		char szMessage[2048];
 
 		/// <summary>
-		/// お知らせ番号(fino)
+		/// お知らせ番号
 		/// </summary>
 		char szNoticeNo[16];
 
 		/// <summary>
-		/// お知らせ種別(fit)
+		/// お知らせ種別
 		/// </summary>
 		char szNoticeType[8];
 
 		/// <summary>
-		/// お知らせ一覧(sai)の件数
+		/// お知らせ一覧の件数
 		/// </summary>
 		unsigned int unItemCount;
 
@@ -1253,18 +1242,14 @@ extern	"C" {
 	/// このときはRESULT_UNKNOWNも立ちます(後から反映される可能性があるため、
 	/// 残高を確認せずに再実行しないでください)。</para>
 	/// <para><b>PayPay(コード決済アプリ)を登録口座にしている会員は利用できません。</b>
-	/// 通信を行わずUNSUCCESSを返します。PayPayの入金はPayPayアプリ側の決済承認
-	/// (署名付きトークン)を伴い、本DLLはそれに対応していないためです。
-	/// 入金はPayPayアプリ側で操作してください。
-	/// PayPay<b>銀行</b>は従来どおり利用できます(別物です)。</para>
+	/// UNSUCCESSを返します。入金はPayPayアプリ側で操作してください。
+	/// PayPay<b>銀行</b>は利用できます(別物です)。</para>
+	/// <para>A-PAT会員は利用できません(UNSUCCESSを返します)。</para>
 	/// </summary>
 	/// <param name="unDepositValue">入金額</param>
 	/// <param name="usRetryCount">
-	/// <para>リトライ回数。適用されるのは入金実行電文を送信する前の準備段階
-	/// (口座セッションの確立・確認画面への遷移)のみです。</para>
-	/// <para>入金実行そのものは、応答を受信できなかった場合でもサーバ側で成立している
-	/// 可能性があるため再送しません(二重入金の防止)。この場合は残高への反映で成否を判定し、
-	/// 反映を確認できなければ失敗を返します。</para>
+	/// <para>リトライ回数。入金を実行する前の準備段階にだけ適用されます。</para>
+	/// <para>入金の実行そのものは、二重入金を防ぐためリトライしません。</para>
 	/// <para>1未満を指定した場合は1回として扱います。</para>
 	/// </param>
 	/// <returns></returns>
@@ -1281,18 +1266,12 @@ extern	"C" {
 	/// このときはRESULT_UNKNOWNも立ちます(後から反映される可能性があるため、
 	/// 残高を確認せずに再実行しないでください)。</para>
 	/// <para><b>PayPay(コード決済アプリ)を登録口座にしている会員は利用できません。</b>
-	/// 通信を行わずUNSUCCESSを返します。
-	/// <b>出金の電文自体は銀行と同一で、技術的には実行できることを実測で確認しています。</b>
-	/// それでも対応しないのは、入金だけできない口座を中途半端に扱うより、
-	/// 口座ごと非対応とする方が分かりやすいという方針判断です。
-	/// PayPay<b>銀行</b>は従来どおり利用できます。</para>
+	/// UNSUCCESSを返します。PayPay<b>銀行</b>は利用できます(別物です)。</para>
+	/// <para>A-PAT会員は利用できません(UNSUCCESSを返します)。</para>
 	/// </summary>
 	/// <param name="usRetryCount">
-	/// <para>リトライ回数。適用されるのは出金実行電文を送信する前の準備段階
-	/// (口座セッションの確立・確認画面への遷移)のみです。</para>
-	/// <para>出金実行そのものは、応答を受信できなかった場合でもサーバ側で成立している
-	/// 可能性があるため再送しません(二重出金の防止)。この場合は残高が0になったかで成否を
-	/// 判定し、確認できなければ失敗を返します。</para>
+	/// <para>リトライ回数。成立したかどうか分からないまま出金を再実行することはありません
+	/// (二重出金の防止)。</para>
 	/// <para>1未満を指定した場合は1回として扱います。</para>
 	/// </param>
 	/// <returns></returns>
@@ -1304,7 +1283,7 @@ extern	"C" {
 	/// <para>馬券購入履歴を取得します。</para>
 	/// <para>使用後は必ずReleasePurchaseDataを使用して解放してください。</para>
 	/// <para>同じ構造体を使い回す場合、次の取得前に必ずReleasePurchaseDataを呼んでください
-	/// (本関数は先頭で構造体をゼロ初期化するため、未解放のまま再取得するとリークします)。</para>
+	/// (解放せずに再取得するとメモリリークになります)。</para>
 	/// </summary>
 	/// <param name="pobjStatus">
 	/// <para>馬券購入履歴</para>
@@ -1429,23 +1408,25 @@ extern	"C" {
 	);
 
 	/// <summary>
-	/// WIN5の購入方式 (BetWin5Autoのucmode)
+	/// WIN5の購入方式 (BetWin5AutoのucMode)
 	/// </summary>
 	enum WIN5_AUTO_MODE {
-		WIN5_AUTO_SELECT = 2,	///< セレクト: 軸馬を指定し、残りはサーバが選ぶ
-		WIN5_AUTO_RANDOM = 3	///< ランダム: すべてサーバが選ぶ
+		WIN5_AUTO_SELECT = 2,	///< セレクト: 軸馬を指定し、残りはI-PATが選ぶ
+		WIN5_AUTO_RANDOM = 3	///< ランダム: すべてI-PATが選ぶ
 	};
 
 	/// <summary>
 	/// <para>WIN5を「セレクト」または「ランダム」で購入します(中央競馬のみ)。</para>
-	/// <para>買い目を指定するBetWin5と違い、買い目はサーバが生成します。
+	/// <para>買い目を指定するBetWin5と違い、買い目はI-PATが生成します。
 	/// 生成された買い目はそのまま購入されるため、内容を事前に確認することはできません。</para>
 	/// <para>実際に購入が行われます。呼び出す前に必ず利用者の確認を取ってください。</para>
 	/// </summary>
 	/// <param name="ucMode">購入方式(WIN5_AUTO_MODE)</param>
 	/// <param name="szAxisUmaban">
 	/// セレクト時の軸馬番。5レース分をカンマ区切りで指定します(例 "3,0,7,0,12")。
-	/// 0を指定したレースはサーバが選びます。ランダム時は無視されます(nullptr可)。
+	/// 0を指定したレースはI-PATが選びます。0を指定できるのは1〜4レースです
+	/// (すべて0、または0が1つも無い場合はUNSUCCESSを返します)。
+	/// ランダム時は無視されます(nullptr可)。
 	/// </param>
 	/// <param name="usBetCount">生成させる点数(1〜50)</param>
 	/// <param name="unKingaku">1点あたりの購入金額(円。100円単位)</param>
@@ -1493,7 +1474,7 @@ extern	"C" {
 	/// <para>使用後は必ずReleaseOddsDataで解放してください。</para>
 	/// </summary>
 	/// <param name="usPlace">開催場(KAISAI)</param>
-	/// <param name="ucRaceNo">レース番号(1〜12)</param>
+	/// <param name="ucRaceNo">レース番号(1〜14)</param>
 	/// <param name="ucShikibetsu">式別(SHIKIBETSU)</param>
 	/// <param name="pobjOdds">オッズ情報</param>
 	/// <returns></returns>
@@ -1519,13 +1500,13 @@ extern	"C" {
 	/// <para>各出走馬の枠番・馬番・馬名・性齢・馬体重・騎手・斤量・調教師・
 	/// 単勝人気・単勝/複勝オッズを取得します。文字列はUTF-8で格納されます。</para>
 	/// <para>海外開催はI-PATが返す項目が異なり、取得できるのは
-	/// 馬番・馬名・単勝人気・単勝/複勝オッズのみです。枠番・性齢・馬体重・騎手・斤量・
-	/// 調教師・レース名は0または空文字になります。また海外開催は中央競馬への
-	/// ログインが必要です。</para>
+	/// 馬番・馬名・単勝人気・単勝/複勝オッズと、レース名・発売締切時刻・発売状態です。
+	/// 枠番・性齢・馬体重・騎手・斤量・調教師は0または空文字になります。
+	/// また海外開催は中央競馬へのログインが必要です。</para>
 	/// <para>使用後は必ずReleaseRaceCardDataで解放してください。</para>
 	/// </summary>
 	/// <param name="usPlace">開催場(KAISAI)</param>
-	/// <param name="ucRaceNo">レース番号(1〜12)</param>
+	/// <param name="ucRaceNo">レース番号(1〜14)</param>
 	/// <param name="pobjRaceCard">出馬表情報</param>
 	/// <returns></returns>
 	unsigned int IPAT_API GetRaceCard(
@@ -1545,7 +1526,7 @@ extern	"C" {
 
 	/// <summary>
 	/// <para>現在有効なお知らせを取得します。</para>
-	/// <para>ログイン済みのセッションが必要です(中央優先、失敗時は地方へフォールバック)。</para>
+	/// <para>ログインが必要です。中央競馬から取得し、取得できない場合は地方競馬から取得します。</para>
 	/// <para>強制表示お知らせ本文(szMessage)と、お知らせ一覧(pobjItem/unItemCount)を返します。</para>
 	/// <para>お知らせが無い場合はszMessageが空文字・unItemCountが0で成功を返します。</para>
 	/// <para>使用後は必ずReleaseNoticeDataで解放してください。</para>
@@ -1568,12 +1549,11 @@ extern	"C" {
 	/// <summary>
 	/// <para>本日開催されている開催場の一覧を取得します。</para>
 	/// <para>開催場ごとに、レース番号・発売締切時刻・発売状態・レース名も併せて返します。</para>
-	/// <para>ログイン済みの系統(中央・地方)と、中央にログインしていれば海外を対象とします。
-	/// 系統ごとに1回ずつ、<b>最大3回の通信</b>で全開催場が得られます
-	/// (GetRaceCardを開催場の数だけ呼ぶ必要はありません)。</para>
-	/// <para>片方の系統だけ失敗した場合は、取得できた分を返したうえで
+	/// <para>ログイン済みの会場(中央・地方)と、中央にログインしていれば海外を対象とします。
+	/// 開催中の開催場を調べるために、GetRaceCardを開催場の数だけ呼ぶ必要はありません。</para>
+	/// <para>片方の会場だけ失敗した場合は、取得できた分を返したうえで
 	/// FAILED_CHUOU / FAILED_CHIHOU を立てます(SUCCESSと同時に立ちます)。
-	/// すべての系統で失敗した場合のみSUCCESSは立ちません。</para>
+	/// すべて失敗した場合のみSUCCESSは立ちません。</para>
 	/// <para>開催が1つも無い場合はunKaisaiCountが0で成功を返します。</para>
 	/// <para>使用後は必ずReleaseKaisaiDataで解放してください。</para>
 	/// </summary>
